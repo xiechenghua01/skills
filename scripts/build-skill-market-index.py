@@ -155,7 +155,12 @@ def skill_files(skill_dir: Path, source: str, commit: str, repo: tuple[str, str]
             continue
         relative = path.relative_to(skill_dir).as_posix()
         parts = relative.split("/")
-        if any(part.startswith(".") for part in parts) or "node_modules" in parts:
+        if (
+            any(part.startswith(".") for part in parts)
+            or "node_modules" in parts
+            or "__pycache__" in parts
+            or path.suffix == ".pyc"
+        ):
             continue
         assert_path(relative, skill_dir.name)
         data = path.read_bytes()
