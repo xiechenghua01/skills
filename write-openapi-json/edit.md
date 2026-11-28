@@ -1,52 +1,59 @@
-# 编辑链
+# 编辑与生命周期治理链
 
-改已有的契约文件：审、改、挪。**新增一个 operation 走 [generate.md](generate.md)**；本链只管已经存在的路径与字段。
+改已有的契约文件：审、改、标废弃、挪、分片、语义对比与多角色导出。**新增一个 operation 走 [generate.md](generate.md)**（写入独立契约仓时可共用 `scripts/openapi_lifecycle.py upsert-op`）。
 
+```text
+判模式 → 查索引与记基线 → 原子提取/修订/标废弃/迁移 → 拆分守恒与净增校验 → 语义比对与导出交付
 ```
-判模式 → 记基线 → 诊断 / 修订 / 迁移 → 复检 → 交付
-```
+
+> 独立契约仓目录结构、轻分支流、Git 快照与 Apifox 导入规范见 [references/repo-layout.md](references/repo-layout.md)。
 
 ---
 
-## Step 1 判模式
+## Step 1 判模式与版本标签边界
 
-| 用户要什么 | 模式 | 动文件吗 |
-|---|---|---|
-| 审阅、查缺、看看这份契约有什么问题 | 诊断 | **不动**，只出清单 |
-| 补字段、改描述、改 schema、改枚举、删接口、改路径 | 修订 | 动 |
-| 挪到另一个文件、合并两份、拆分文件 | 迁移 | 动 |
-| 判断不出 | 先问一句 | — |
+| 用户要什么 | 模式 | 动文件吗 | 版本标签规则 |
+|---|---|---|---|
+| 审阅、查缺、看看契约有什么问题 | 诊断 | **不动** | 不动 |
+| 平时查缺补漏（补字段、改类型、改说明、补异常分支） | 修订（补漏） | 动 | **不加版本 tag、不改 `info.version`**，写清 Git commit |
+| 正式大版本更新/标废弃 | 修订（大版本） | 动 | 保留旧标签并在 `tags[0]` 后追加本大版本 tag，更新 `info.version` 与清单 |
+| 挪文件、合并、超限拆分、存量接管 | 迁移 / 接管 | 动 | 原样继承已有 `tags`，不凭旧目录名补造历史标签 |
+| 生成联调对比单 / 批次合并包 / 外部对接包 | 对比与交付 | 仅写 `exports/` 或报告 | 维护源不变；导出的合并包不回写成第二维护源 |
+| 判断不出 | 先问一句 | — | — |
 
 诊断常常是修订的前半段：先出清单，用户确认要改哪些，再进修订。**未经确认不要在诊断后自动开改。**
 
 ---
 
-## Step 2 记基线
+## Step 2 轻量索引定位与记基线
 
-**门禁。** 改之前先留一份可比对的基线：
+**门禁。** 改之前先用索引定位并留存基线（避免把几十到几百 KiB 整文件全塞进上下文）：
 
 ```bash
-python3 <skill 目录>/scripts/validate_openapi.py --json <文件>
-python3 <skill 目录>/scripts/validate_openapi_request_contract.py --json <文件>
-python3 <skill 目录>/scripts/validate_openapi_response_contract.py --json <文件>
+# 1. 独立契约仓先盘点与取轻量索引（不含 schema）
+python3 <skill 目录>/scripts/openapi_lifecycle.py audit --project-dir <项目目录>
+python3 <skill 目录>/scripts/openapi_lifecycle.py index --project-dir <项目目录>
+
+# 2. 对目标文件留存改前结构化基线（供事后净增错误对比）
+python3 <skill 目录>/scripts/validate_openapi.py --json <文件> > /tmp/before_struct.json
+python3 <skill 目录>/scripts/validate_openapi_request_contract.py --json <文件> > /tmp/before_req.json
+python3 <skill 目录>/scripts/validate_openapi_response_contract.py --json <文件> > /tmp/before_resp.json
 ```
 
-记下每条命令的 `ok`、问题条数与规则码分布，以及当前路径清单（文件 → 方法 + 路径）。后面所有「有没有改坏」的判断都以这份基线为准：**改完的报错数不得多于基线**，新增的规则码必须逐条解释或修掉。
-
-用 `--json` 而不是文本，是因为问题条数从文本里数出来的结果不可靠；结构化输出可以直接比对 `code` 序列。
+后续使用 `openapi_lifecycle.py compare-issues --before ... --after ...` 比对每条 `(文件, code, message)` 签名，**确保零净新增错误**（防止修掉 1 个旧错同时引入 1 个新错，仅看总条数无法发现）。
 
 ---
 
 ## Step 3 诊断模式（只读）
 
-脚本能抓的交给脚本，抓不到的四类靠人：
+脚本能抓的交给脚本（包括 `JSON-002` 重复键、`DUP-001` 跨文件重复、`OP-008` 废弃缺说明），抓不到的四类靠人：
 
 | 脚本抓不到 | 怎么判 |
 |---|---|
-| 字段与代码是否一致 | 回 Model / Resource / 分页器核对，不看旧文档 |
-| 描述是否有业务含义 | 只写字段名或「字段」二字的，算不合格 |
+| 字段与代码是否一致 | 按项目技术栈追码核对，不看旧文档 |
+| 描述是否有业务与异常含义 | 只写字段名算不合格；需含前置依赖与业务异常分支 |
 | 枚举是否完整 | 对照代码里的常量与判断分支，含 `null` 与历史兼容值 |
-| 范围是否正确 | 路径清单与用户指定范围逐条对 |
+| 范围与目录是否正确 | `tags[0]` 业务分组一致；路径清单与指定范围逐条对 |
 
 输出一张清单，不要散文：
 
@@ -57,58 +64,78 @@ python3 <skill 目录>/scripts/validate_openapi_response_contract.py --json <文
 
 ---
 
-## Step 4 修订模式
+## Step 4 原子修订与废弃处理（推荐替代整文件改写）
 
-只改命中范围，其余原样保留。
+面对维护源大文件时，使用**单接口原子读写链路**，把每次修改窗口控制在单个接口（中位数约 10 KiB）内：
+
+```bash
+# 1. 只提取目标接口
+python3 <skill 目录>/scripts/openapi_lifecycle.py extract-op \
+  --project-dir <项目目录> --method GET --path /airspace/index --out op.json
+
+# 2. 修订 op.json 后原子写回：
+#    - 日常查缺补漏：不传 --batch（不加版本 tag、不改 info.version）
+#    - 正式大版本（如 v1.6.3.2）：传 --batch v1.6.3.2 --base-tag <project>/v1.6.4.1
+python3 <skill 目录>/scripts/openapi_lifecycle.py upsert-op \
+  --project-dir <项目目录> --op-file op.json [--batch v1.6.3.2 --base-tag <tag>]
+
+# 3. 废弃接口（先标 deprecated: true，经人工确认老客户端下线后再物理删除）
+python3 <skill 目录>/scripts/openapi_lifecycle.py deprecate-op \
+  --project-dir <项目目录> --method GET --path /legacy/api \
+  --batch v1.6.3.2 --reason "已由新版 xxx 接口替代"
+```
+
+手改或原子修订都必须遵守：
 
 | 改动 | 额外约束 |
 |---|---|
-| 补字段 | 必须回代码确认类型、是否必填、是否可空、枚举取值；不能凭接口名推测 |
-| 改描述 | 说明业务含义、单位、格式、枚举、长度、条件必填；改完提醒导入侧可能保留旧说明（见 [pitfalls.md](references/pitfalls.md)） |
+| 补字段 | 必须回代码确认类型、必填、可空、枚举取值；不能凭接口名推测 |
+| 改描述 | 写清业务含义、单位、枚举、条件必填与前置依赖/异常分支；提醒 Apifox 默认覆盖导入以同步文案 |
 | 改 schema | 可空与必填同步改；`const` 与 `example` 的类型和值必须一起改 |
-| 删接口 | 先确认别处没有同路径残留；同步更新 `info.description` 与 `tags` 里的范围声明 |
-| 改路径 | 同文件内不得与已有路径重复；路径参数名要与 `parameters` 一致 |
+| 废弃接口 | 优先使用 `deprecate-op` 标 `deprecated: true` 并写 `### 废弃说明`；仅经确认老客户端下线后才物理移除 |
+| 改路径 | 同文件与跨文件均不得重复；路径参数名与 `parameters` 一致 |
 
-**不要重排无关字段、不要顺手格式化整份文件**——diff 会变得无法审阅，等于放弃了「范围准确」这个约束。
-
-字段名保持代码里的真实拼写，即使拼写不规范。要说明就在 `description` 里说明，**不许改名**。
+**不要重排无关字段、不要顺手格式化整份文件**；字段名保持代码真实拼写，**不许改名**。
 
 ---
 
-## Step 5 迁移与合并
+## Step 5 迁移、语义拆分与存量两阶段接管
 
 | 动作 | 必须做到 |
 |---|---|
-| 迁移（A → B） | 写入 B、从 A 删除；检查 A、B 无重复路径；两文件的 `info.description` 范围和文件名同步更新 |
-| 合并（A + B → C） | C 保留全部路径；A、B 删除；C 的文件名要覆盖合并后的全部业务范围，不能沿用只覆盖其一的旧名 |
-| 拆分（A → B + C） | 新文件名各自表达子范围；A 删除已迁出的路径，保留未迁出的 |
+| 迁移（A → B） | 写入 B、从 A 删除；检查 A、B 无重复路径；两文件的 `info.description` 和文件名同步更新 |
+| 合并（A + B → C） | C 保留全部路径；A、B 删除；C 的文件名覆盖合并后的全部业务范围 |
+| 语义拆分（超限自动/手动） | 可调用 `openapi_lifecycle.py split --project-dir <项目目录> --max-bytes 98304`；按 `tags[0]` 与路径语义切分（禁 `part1/part2`、禁抽 `$ref`），单接口自身超限作可解释例外不删字段 |
+| 存量接管（两阶段） | **① 结构接管**：归并到唯一维护源、消除跨文件重复路径并拆分；**② 事实校准**：再逐模块对照代码补全字段（不混为一谈） |
 
-**守恒校验（门禁）**：迁移前后接口总数不变，迁出数等于迁入数；合并后总数等于各文件之和减去重复路径数。对不上就说明有接口丢了或被写了两遍。
-
-迁完把涉及的文件一起交给结构校验，它会顺带比对跨文件重复路径：
-
-```bash
-python3 <skill 目录>/scripts/validate_openapi.py <文件A> <文件B>
-```
-
-出现 `DUP-001` 就说明同一路径还在两份契约里，必须删到只剩一份。
+**守恒校验（门禁）**：迁移/拆分前后「方法 + 原始路径」集合与完整操作内容 100% 守恒，并通过 `validate_openapi.py` 跨文件重复检查（`DUP-001`）。
 
 ---
 
-## Step 6 复检与交付
+## Step 6 复检、语义对比与多角色导出交付
 
-1. 三条脚本重跑，error 数 ≤ 基线；新增的 error 必须修到清零。
-2. 重新打印路径清单，与 Step 2 的基线对比，确认增减符合预期。
-3. 全局搜 `components`、`$ref`、`security`、非 `200` 响应，确认没有在编辑中混进来。
-4. 交付说明写四件事：改了哪些路径的哪些字段、基线对比结果、迁移守恒结论、仍无法从代码确认的缺口。
+1. **三脚本复检 + 净增对比**：重跑三项校验并用 `compare-issues` 核对无净新增错误；确认无 `components`、`$ref`、`security`、非 `200` 响应、重复 JSON 键（`JSON-002`）。
+2. **跨版本语义对比（前端联调 / 历史回顾）**：
+   ```bash
+   python3 <skill 目录>/scripts/openapi_lifecycle.py semantic-diff \
+     --repo-root <契约仓根目录> --modules-rel projects/<project_id>/modules \
+     --base <base_tag或指定历史tag> --target <WORKTREE或目标tag>
+   ```
+   即使中间经历了文件拆分或模块搬迁，也能准确产出字段级增删改、新标废弃及存量待清理废弃提醒。
+3. **生成交付物**：
+   - 内部 Apifox 单份合并交付：`export-batch --project-dir <项目目录> --batch <版本号>`（导入时提醒在 Apifox 选**模块根目录**且禁开删除清理）；
+   - 外部对接裁剪包：`export-partner --project-dir <项目目录> --partner-name <名称> --prefix <前缀>`（产出裁剪 JSON + `INTEGRATION.md`）；
+   - 刷新人类可读入口目录：`gen-readme --project-dir <项目目录>`。
+4. **交付说明固定要素**：改动范围与版本标签处理（大版本 vs commit 补漏）、`compare-issues` 结果、拆分守恒或导出摘要、仍待确认的缺口（不自动执行 `git commit`/`push`）。
 
 ---
 
 ## 禁止
 
-- 禁止借修订之名重写整份文件——那是重新生成，要回生成链重锁范围。
+- 禁止借修订之名重写整份无关文件。
 - 禁止改字段名、改路径参数名（除非代码确实改了）。
 - 禁止为了让脚本通过而删字段、改类型、加镜像媒体类型。
 - 禁止诊断模式下动文件。
 - 禁止迁移后旧文件里还留着同路径接口。
-- 禁止在没跑基线的情况下说「只改了一点点」。
+- 禁止日常查缺补漏随便追加版本 tag，或把版本 tag 放在 `tags[0]`。
+- 禁止在没有基线与 `compare-issues` 对比的情况下声称「只改了一点点」。

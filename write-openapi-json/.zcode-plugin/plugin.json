@@ -1,6 +1,6 @@
 {
   "name": "write-openapi-json",
-  "version": "0.1.4",
-  "description": "按指定范围从真实代码生成、修订或审阅可导入 Apifox 的 OpenAPI 3.1 JSON：字段内联、只写 200、逐字段中文说明与示例；编辑链支持单文件修订与跨文件迁移，审阅模式只出清单。",
+  "version": "0.1.5",
+  "description": "按指定范围从真实代码生成、修订、审阅与治理可导入 Apifox 的 OpenAPI 3.1 JSON：全内联、只写 200 响应并提取异常与依赖；支持单接口原子编辑、语义拆分、Git 跨版本 Diff、单份批次导出与外部对接包生成。",
   "skills": "."
 }

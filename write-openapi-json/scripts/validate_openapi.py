@@ -215,8 +215,18 @@ def validate(path: Path) -> list[Issue]:
                 issues.append(Issue("OP-003", f"{operation_location}.summary 必须是非空字符串"))
             if not isinstance(operation.get("description"), str) or not operation["description"].strip():
                 issues.append(Issue("OP-004", f"{operation_location}.description 必须是非空字符串"))
-            if operation.get("deprecated") is not False:
-                issues.append(Issue("OP-005", f"{operation_location}.deprecated 必须为 false"))
+            deprecated = operation.get("deprecated")
+            if not isinstance(deprecated, bool):
+                issues.append(Issue("OP-005", f"{operation_location}.deprecated 必须是布尔值 (true/false)"))
+            elif deprecated is True:
+                op_desc = operation.get("description") if isinstance(operation.get("description"), str) else ""
+                if not any(kw in op_desc.lower() for kw in ("废弃", "替代", "deprecated", "下线")):
+                    issues.append(
+                        Issue(
+                            "OP-008",
+                            f"{operation_location} 已标记 deprecated: true，description 须说明废弃原因、生效版本或替代接口",
+                        )
+                    )
             if not isinstance(operation.get("tags"), list) or not operation["tags"]:
                 issues.append(Issue("OP-006", f"{operation_location}.tags 必须是非空数组"))
             if not isinstance(operation.get("parameters"), list):

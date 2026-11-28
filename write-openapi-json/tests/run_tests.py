@@ -170,7 +170,12 @@ def main() -> int:
 
     total = len(CASES) + 1
     print(f"\n{total - failures}/{total} 通过")
-    return 1 if failures else 0
+    if failures:
+        return 1
+
+    print("\n=== 运行生命周期与扩展规则测试 (test_lifecycle.py) ===")
+    lc_proc = subprocess.run([sys.executable, str(TESTS_DIR / "test_lifecycle.py")])
+    return lc_proc.returncode
 
 
 if __name__ == "__main__":

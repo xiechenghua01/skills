@@ -31,57 +31,49 @@
 
 ---
 
-## Step 2 追踪代码
+## Step 2 追踪代码（按项目技术栈适配器）
 
-**门禁。** 顺着真实调用链读，不能只看 Controller 方法名。
+**门禁。** 顺着真实调用链读，不能只看 Controller 方法名。先查看项目 `project.json` 中的 `"stack"`（未配置或属 PHP/Hyperf 时读 [references/stacks/php-hyperf.md](references/stacks/php-hyperf.md)），追齐：
 
-| 要写的内容 | 追到哪里 |
-|---|---|
-| 路由与路径参数 | 路由定义文件 |
-| 请求字段 | Controller → Request 的 `scene` / `validated()` → Service 实际取用的字段 |
-| 响应字段 | Service 返回值 → Model 的 `$fillable` / `$appends` / `$hidden` / `$casts` → 关联关系 select 列 → Resource / 格式化方法 → 响应封装 → 分页器元数据 |
-| 枚举与校验规则 | Request 规则 + Service 里的判断分支与失败提示 |
+1. **路由与路径参数**（保留原始大小写）；
+2. **入参来源与媒体类型判定**（Query / Path / JSON Body / Multipart / Raw Stream）；
+3. **测试视角关键信息**：Request 校验失败条件与提示文案、Service 关键业务异常分支与错误码、调用前置依赖（例如先查列表拿 ID）；
+4. **最终响应结构**：追到最终构造与分页元数据，完整展开嵌套对象与可空字段，禁止用 `{}` 占位。
 
 补充规则：
 
-- 列表和详情响应必须追到**最终返回值**，完整展开嵌套对象、分页字段、可空字段；禁止用占位结构代替。
 - 「当前有改动的接口」要同时看 Git diff 和完整代码，只看 diff 会漏掉未改动但相关的部分。
 - 代码与需求冲突、动态字段无法确认时，停下来问，不要猜。
 - 只复用已有接口的**说明风格和响应封装**，不复制与当前接口不一致的字段或旧模型。
 
 ---
 
-## Step 3 命名与落位
+## Step 3 命名、落位与标签归属
 
-规则见 [format-guide.md](references/format-guide.md)《文件命名》。三条最常错：
+规则见 [references/format-guide.md](references/format-guide.md)《文件命名》与 [references/repo-layout.md](references/repo-layout.md)：
 
-- 文件名必须覆盖**合并后的全部范围**，不能沿用只覆盖其中一个资源的旧名。
-- 不用 `openapi.json`、`api.openapi.json`、`new.openapi.json` 这类无法表达范围的名称。
-- 用户未指定目录：仓库有 `doc/` 就写 `doc/`，否则写当前文档目录。
+- **独立契约仓项目**：按 `projects/<project_id>/modules/<业务域>/<semantic>.openapi.json` 稳定归属；不按开发批次建永久维护目录。若文件已较大或需要插入已有模块，优先用 `scripts/openapi_lifecycle.py upsert-op` 原子写入并在超限时自动按业务语义拆分。
+- **独立单文件任务**：用户未指定目录时，仓库有 `doc/` 就写 `doc/`，否则写当前文档目录；文件名必须覆盖全部范围，不把带点版本号、日期或 `new`/`final` 写进文件名。
+- **标签位置**：Apifox 业务目录放在 `tags[0]`；仅当用户指定本次为正式开发大版本（如 `--batch v1.6.3.2`）时才把版本 tag 追加在 `tags[0]` 之后。
 
 ---
 
 ## Step 4 建响应字段清单，再动笔
 
-**门禁。** 在写 JSON 之前，为每个接口列一张响应字段清单：`$fillable`、`$appends`、`$hidden`、`$casts`、关联 select 列、Resource 附加字段、分页元数据。
-
-清单里要显式登记三类容易被跳过的东西：
-
-- `$hidden` 的字段（不输出，但要登记，否则对账时说不清）
-- 格式化方法里**改了名**的字段
-- 按场景裁剪的字段
+**门禁。** 在写 JSON 之前，为每个接口列一张响应字段清单（包括模型定义/序列化字段、关联列、格式化重命名字段、按场景裁剪字段及隐藏/忽略字段；PHP 具体清单项见 [references/stacks/php-hyperf.md](references/stacks/php-hyperf.md)）。
 
 没有清单就开始写，结果一定是「文档写了 10 个字段，接口实际返回 22 个」。
 
 ---
 
-## Step 5 编写
+## Step 5 编写（含结构化接口说明）
 
-按 [format-guide.md](references/format-guide.md) 写。三个容易写错的位置单独强调：
+按 [references/format-guide.md](references/format-guide.md) 写。四个重点单独强调：
 
 1. **媒体类型**：先判定接口真实怎么读参数——JSON body、`multipart/form-data`、表单、还是没有请求体。判定依据不明确时，在交付说明里写出判断过程和代码出处。
 2. **示例位置**：完整请求示例在 `requestBody.content.<media>.example`，字段示例在字段自己的 `example`。两处都要有。
 3. **可空 ≠ 缺省**：`required` 管「字段是否出现」，类型数组管「出现时能否为 null」。两者要分别声明，并写清新增与编辑场景的差别。
+4. **测试与联调小节**：`operation.description` 按固定小节编写 `### 业务说明`、`### 前置依赖`、`### 参数校验与异常分支`，让测试同事与前端一眼看清前置条件和校验/异常分支。
 
 ---
 
