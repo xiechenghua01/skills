@@ -16,6 +16,7 @@
 - split            按业务分组 + 语义路径名将超限模块拆分为 <= max-bytes 子文件
 - semantic-diff    基于 Git 快照或目录跨文件语义比对，生成字段与标签级变更报告
 - export-batch     按批次清单导出单份合并交付文件（默认给 Apifox 一次导入）
+- export-full      无损合并项目全部 modules/ 导出单份全量包（支持指定 WORKTREE 或 Git ref）
 - export-partner   按前缀/标签/路径裁剪导出外部对接 JSON 与 INTEGRATION.md
 - gen-readme       确定性派生项目入口 README.md 及可选跨项目总索引 README.md
 - compare-issues   比对校验 JSON 输出，确保没有隐藏的新增问题
@@ -43,6 +44,7 @@ from _openapi_common import (
     iter_operations,
     load_validation_exceptions,
     match_validation_exception,
+    parse_validation_exceptions,
     primary_business_tag,
     strict_json_loads,
 )
@@ -1303,6 +1305,77 @@ def cmd_semantic_diff(args: argparse.Namespace) -> int:
     return 0
 
 
+def write_and_validate_export(
+    out_file: Path,
+    doc: dict[str, Any],
+    exceptions: list[dict[str, Any]],
+    label: str,
+    op_count: int,
+    extra_note: str = "",
+) -> int:
+    """写盘导出文件并统一执行三项契约校验与白名单汇总。"""
+    out_file.parent.mkdir(parents=True, exist_ok=True)
+    out_text = dump_openapi_json(doc)
+    out_file.write_text(out_text, encoding="utf-8")
+
+    val = run_all_validators_on_files([out_file], exceptions=exceptions)
+    errors = val["files"][0]["errors"]
+    waived = val["files"][0]["waived"]
+    byte_len = len(out_text.encode("utf-8"))
+    print(f"Exported {label}: {out_file} ({byte_len:,} B / {byte_len / 1024 / 1024:.2f} MiB, {op_count} ops)")
+    if extra_note:
+        print(extra_note)
+    if waived:
+        print(f"Export waived {len(waived)} registered exception(s).")
+    if errors:
+        print(f"Validation reported {len(errors)} error(s) in {label}:")
+        for err in errors:
+            print(f"  - [{err['code']}] {err['message']}")
+        return 1
+    print(f"{label} validation PASSED.")
+    return 0
+
+
+def load_modules_and_config_at_ref(
+    proj: Path, ref: str, repo_root_arg: str | None = None
+) -> tuple[dict[Any, dict[str, Any]], dict[str, Any], list[dict[str, Any]]]:
+    """从 WORKTREE 或指定 Git ref 加载模块文档、项目配置与校验例外。"""
+    if ref == "WORKTREE":
+        docs = load_modules_from_dir(proj / "modules")
+        pconf = load_project_config(proj)
+        exceptions = load_validation_exceptions(project_dir=proj)
+        return docs, pconf, exceptions
+
+    if repo_root_arg:
+        repo_root = Path(repo_root_arg).expanduser().resolve()
+    else:
+        top = subprocess.run(
+            ["git", "-C", str(proj), "rev-parse", "--show-toplevel"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        repo_root = Path(top).resolve()
+
+    rel_proj = proj.resolve().relative_to(repo_root).as_posix()
+    docs = load_modules_from_git(repo_root, ref, f"{rel_proj}/modules")
+    show_cfg = subprocess.run(
+        ["git", "-C", str(repo_root), "show", f"{ref}:{rel_proj}/project.json"],
+        capture_output=True,
+        text=True,
+    )
+    if show_cfg.returncode == 0 and show_cfg.stdout.strip():
+        pconf = strict_json_loads(show_cfg.stdout, f"{ref}:{rel_proj}/project.json")
+        if "validation_exceptions" in pconf:
+            exceptions = parse_validation_exceptions(pconf.get("validation_exceptions"))
+        else:
+            exceptions = load_validation_exceptions(project_dir=proj)
+    else:
+        pconf = load_project_config(proj)
+        exceptions = load_validation_exceptions(project_dir=proj)
+    return docs, pconf, exceptions
+
+
 def cmd_export_batch(args: argparse.Namespace) -> int:
     proj = Path(args.project_dir)
     pconf = load_project_config(proj)
@@ -1328,26 +1401,75 @@ def cmd_export_batch(args: argparse.Namespace) -> int:
         args.batch,
         merged_paths,
     )
-    out_dir = proj / "exports" / "batches" / args.batch
-    out_dir.mkdir(parents=True, exist_ok=True)
-    out_file = out_dir / f"{proj.name}-batch-changes.openapi.json"
-    out_text = dump_openapi_json(doc)
-    out_file.write_text(out_text, encoding="utf-8")
-
+    out_file = proj / "exports" / "batches" / args.batch / f"{proj.name}-batch-changes.openapi.json"
     exceptions = load_validation_exceptions(project_dir=proj)
-    val = run_all_validators_on_files([out_file], exceptions=exceptions)
-    errors = val["files"][0]["errors"]
-    waived = val["files"][0]["waived"]
-    print(f"Exported single merged batch file: {out_file} ({len(out_text.encode('utf-8')):,} B, {len(targets)} ops)")
-    if waived:
-        print(f"Batch export waived {len(waived)} registered exception(s).")
-    if errors:
-        print(f"Validation reported {len(errors)} error(s) in batch export:")
-        for err in errors:
-            print(f"  - [{err['code']}] {err['message']}")
+    return write_and_validate_export(out_file, doc, exceptions, "Batch export", len(targets))
+
+
+def cmd_export_full(args: argparse.Namespace) -> int:
+    proj = Path(args.project_dir).resolve()
+    ref = (args.ref or "WORKTREE").strip()
+    docs, pconf, exceptions = load_modules_and_config_at_ref(proj, ref, args.repo_root)
+    if not docs:
+        print(f"在 {ref} 未找到任何模块契约文件", file=sys.stderr)
         return 1
-    print("Batch export validation PASSED.")
-    return 0
+    idx = index_project_operations(docs)
+
+    merged_paths: dict[str, Any] = {}
+    active_count = 0
+    deprecated_count = 0
+    for (method, route), entry in sorted(idx.items(), key=lambda kv: (kv[0][1], kv[0][0])):
+        op = entry["operation"]
+        is_dep = bool(op.get("deprecated", False))
+        if args.exclude_deprecated and is_dep:
+            continue
+        if is_dep:
+            deprecated_count += 1
+        else:
+            active_count += 1
+        merged_paths.setdefault(route, {})[method.lower()] = op
+
+    total_ops = active_count + deprecated_count
+    if total_ops == 0:
+        print("没有可导出的接口", file=sys.stderr)
+        return 1
+
+    project_id = str(pconf.get("project_id") or proj.name)
+    display_name = str(pconf.get("display_name") or project_id)
+    out_version = args.version
+    if not out_version:
+        if ref == "WORKTREE" and (proj / "batches").exists():
+            draft_batches = []
+            for mp in sorted((proj / "batches").glob("*/manifest.json")):
+                m = load_json_file(mp)
+                if m.get("status") == "draft" and m.get("batch"):
+                    draft_batches.append(str(m["batch"]))
+            if draft_batches:
+                out_version = draft_batches[-1]
+        if not out_version and ref != "WORKTREE" and "/" in ref:
+            tail = ref.rsplit("/", 1)[-1]
+            if re.match(r"^v\d+(?:\.\d+)+$", tail):
+                out_version = tail
+        if not out_version:
+            out_version = str(pconf.get("latest_version") or "1.0.0")
+
+    doc = build_openapi_wrapper(
+        {},
+        display_name,
+        f"{display_name} 全量接口契约合并包（版本 {out_version}，来源 {ref}，共 {total_ops} 个接口）。导入 Apifox 时请选择目标模块根目录并采用默认覆盖模式；本文件仅供导入，维护源仍在 modules/。",
+        out_version,
+        merged_paths,
+    )
+    out_file = (
+        Path(args.out).expanduser().resolve()
+        if args.out
+        else proj / "exports" / "full" / out_version / f"{project_id}-full.openapi.json"
+    )
+    note = (
+        f"Summary: version={out_version}, ref={ref}, active={active_count}, deprecated={deprecated_count} "
+        f"(Apifox 导入提示：选目标模块「根目录」并采用默认覆盖模式)"
+    )
+    return write_and_validate_export(out_file, doc, exceptions, "Full export", total_ops, extra_note=note)
 
 
 def cmd_export_partner(args: argparse.Namespace) -> int:
@@ -1426,19 +1548,14 @@ def cmd_export_partner(args: argparse.Namespace) -> int:
     md_path.write_text("\n".join(md) + "\n", encoding="utf-8")
 
     exceptions = load_validation_exceptions(project_dir=proj)
-    val = run_all_validators_on_files([json_path], exceptions=exceptions)
-    errors = val["files"][0]["errors"]
-    waived = val["files"][0]["waived"]
-    print(f"Exported partner bundle -> {json_path} + {md_path} ({len(selected_list)} ops)")
-    if waived:
-        print(f"Partner export waived {len(waived)} registered exception(s).")
-    if errors:
-        print(f"Validation reported {len(errors)} error(s) in partner export:")
-        for err in errors:
-            print(f"  - [{err['code']}] {err['message']}")
-        return 1
-    print("Partner export validation PASSED.")
-    return 0
+    return write_and_validate_export(
+        json_path,
+        doc,
+        exceptions,
+        "Partner export",
+        len(selected_list),
+        extra_note=f"Integration guide: {md_path}",
+    )
 
 
 def render_repo_readme(repo_root: Path) -> None:
@@ -1678,6 +1795,14 @@ def main() -> int:
     p_eb.add_argument("--project-dir", required=True)
     p_eb.add_argument("--batch", required=True)
 
+    p_ef = sub.add_parser("export-full")
+    p_ef.add_argument("--project-dir", required=True)
+    p_ef.add_argument("--ref", default="WORKTREE")
+    p_ef.add_argument("--repo-root")
+    p_ef.add_argument("--version")
+    p_ef.add_argument("--exclude-deprecated", action="store_true")
+    p_ef.add_argument("--out")
+
     p_ep = sub.add_parser("export-partner")
     p_ep.add_argument("--project-dir", required=True)
     p_ep.add_argument("--partner-name", required=True)
@@ -1710,6 +1835,7 @@ def main() -> int:
         "release-batch": cmd_release_batch,
         "semantic-diff": cmd_semantic_diff,
         "export-batch": cmd_export_batch,
+        "export-full": cmd_export_full,
         "export-partner": cmd_export_partner,
         "gen-readme": cmd_gen_readme,
         "compare-issues": cmd_compare_issues,

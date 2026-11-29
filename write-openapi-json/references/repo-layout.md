@@ -23,6 +23,7 @@
         │       └── manifest.json              # 该大版本的 base_tag、代码 commit 及增/改/废弃/下线清单
         └── exports/                           # 【工具派生，禁手工编辑】不参与维护源重复路径检查
             ├── batches/<major_version>/<project_id>-batch-changes.openapi.json
+            ├── full/<version>/<project_id>-full.openapi.json
             └── partners/<partner_name>/<partner_name>-api.openapi.json + INTEGRATION.md
 ```
 
@@ -87,6 +88,7 @@
 ## 三、多角色消费与 Apifox 导入 SOP
 
 - **后端 / Agent**：优先使用 `openapi_lifecycle.py` 的 `index` → `extract-op` → `upsert-op` / `deprecate-op` 原子工具链编辑单个接口，避免把几百 KiB 整文件塞进上下文；超限时运行 `split` 按业务语义与体积门禁拆分，并严格验证内容守恒。
+- **Apifox 全量建仓 / 全库对齐**：运行 `export-full --project-dir <项目目录> [--ref main|<tag>|WORKTREE]` 无损合并 `modules/` 为单份 `exports/full/<ver>/<project_id>-full.openapi.json`（默认保留 `deprecated: true` 标记，可选 `--exclude-deprecated` 剔除）后一次导入 Apifox。
 - **前端联调**：交付单份 `*-batch-changes.openapi.json`（用于 Apifox）+ `semantic-diff` 生成的“vs 上一版”字段级变更报告。
 - **测试（QA）**：阅读 Apifox 内渲染的固定结构化 Markdown 小节（`业务说明` / `前置依赖` / `参数校验与异常分支`）以及项目 `README.md`。
 - **外部对接方**：运行 `export-partner` 按路径前缀、标签或接口清单裁剪导出独立 OpenAPI JSON（过滤内部接口及默认过滤已废弃接口），并随包输出注入公共底座与鉴权约定的 `INTEGRATION.md`。

@@ -787,6 +787,65 @@ class LifecycleAndValidationTests(unittest.TestCase):
             self.assertEqual(len(ing_json["non_200_operations"]), 1)
             self.assertGreaterEqual(len(ing_json["outbound_candidates"]), 1)
 
+            # 8) export-full from WORKTREE, historical git tag, and --exclude-deprecated
+            # First add another active + deprecated pair so we test all modes cleanly
+            extra_op = make_min_op("历史废弃查询", "外部对接", ["v1.6.3.2"], deprecated=True)
+            extra_op["description"] += "\n\n### 废弃说明\n- 已废弃，请改用新查询接口。"
+            extra_f = Path(tmp) / "op_extra.json"
+            extra_f.write_text(
+                lc.dump_openapi_json(
+                    {
+                        "target_file": "modules/config/extra.openapi.json",
+                        "method": "get",
+                        "path": "/syncConfig/legacyQuery",
+                        "operation": extra_op,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                run_tool("openapi_lifecycle.py", "upsert-op", "--project-dir", str(proj), "--op-file", str(extra_f), "--batch", "v1.6.3.2").returncode,
+                0,
+            )
+
+            # WORKTREE full (default keeps deprecated)
+            ef_wt = run_tool("openapi_lifecycle.py", "export-full", "--project-dir", str(proj))
+            self.assertEqual(ef_wt.returncode, 0, ef_wt.stdout + ef_wt.stderr)
+            wt_full_path = proj / "exports" / "full" / "v1.6.3.2" / "demo-ops-full.openapi.json"
+            self.assertTrue(wt_full_path.exists())
+            wt_doc = json.loads(wt_full_path.read_text(encoding="utf-8"))
+            self.assertEqual(set(wt_doc["paths"].keys()), {"/syncConfig/save", "/syncConfig/legacyQuery"})
+
+            # Exclude deprecated
+            ex_out = Path(tmp) / "active-only.openapi.json"
+            ef_act = run_tool(
+                "openapi_lifecycle.py",
+                "export-full",
+                "--project-dir",
+                str(proj),
+                "--exclude-deprecated",
+                "--out",
+                str(ex_out),
+            )
+            self.assertEqual(ef_act.returncode, 0, ef_act.stdout + ef_act.stderr)
+            act_doc = json.loads(ex_out.read_text(encoding="utf-8"))
+            self.assertEqual(set(act_doc["paths"].keys()), {"/syncConfig/save"})
+
+            # Historical git tag ref (demo-ops/v1.6.4.1 had both /syncConfig/save and /callback before remove-op!)
+            ef_tag = run_tool(
+                "openapi_lifecycle.py",
+                "export-full",
+                "--project-dir",
+                str(proj),
+                "--ref",
+                "demo-ops/v1.6.4.1",
+            )
+            self.assertEqual(ef_tag.returncode, 0, ef_tag.stdout + ef_tag.stderr)
+            tag_full_path = proj / "exports" / "full" / "v1.6.4.1" / "demo-ops-full.openapi.json"
+            self.assertTrue(tag_full_path.exists())
+            tag_doc = json.loads(tag_full_path.read_text(encoding="utf-8"))
+            self.assertEqual(set(tag_doc["paths"].keys()), {"/syncConfig/save", "/callback"})
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

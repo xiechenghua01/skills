@@ -18,7 +18,7 @@ version: v20261129
 | 新建契约文件、补一批接口、按代码整理接口文档 | 生成 | [generate.md](generate.md) |
 | 改已有契约字段/说明/schema/路径、查缺补漏、标废弃、拆分迁移 | 编辑 | [edit.md](edit.md) |
 | 只审阅、先出问题清单、别动文件 | 编辑 · 诊断 | [edit.md](edit.md) |
-| 存量接管、大版本打包、跨版本语义对比、外部对接导出、入口目录生成 | 生命周期治理 | [references/repo-layout.md](references/repo-layout.md) + `scripts/openapi_lifecycle.py`（含 `init-project` / `ingest-check` / `validate-project` / `retag-batch` / `release-batch` / `remove-op`） |
+| 存量接管、大版本打包、全量合并导出、跨版本语义对比、外部对接导出、入口目录生成 | 生命周期治理 | [references/repo-layout.md](references/repo-layout.md) + `scripts/openapi_lifecycle.py`（含 `init-project` / `ingest-check` / `validate-project` / `export-full` / `retag-batch` / `release-batch` / `remove-op`） |
 | 判断不出 | 先问一句：新建，还是在已有契约上修订/发版 | — |
 
 ## 硬约束
@@ -38,7 +38,7 @@ version: v20261129
 |---|---|
 | 生成 | 范围清单已锁定（含剔除出站调用）→ 按项目技术栈追到响应构造与异常分支 → 建字段清单并写完对账 → 三脚本（或 `validate-project`）无未豁免错误 |
 | 编辑 / 治理 | 改前基线已记录（`audit`/`index`，接管前跑 `ingest-check`）→ 原子写回或只改命中范围 → `compare-issues` 无净新增错误 → 拆分/纠偏 100% 守恒 |
-| 交付 | 正式发版跑 `release-batch` 转 `released`；Apifox 导单份合并包（选模块**根目录**且禁开清理删除）；外部导出裁剪 JSON + `INTEGRATION.md`；派生项目与总索引 `README.md` 与语义变更单 |
+| 交付 | 正式发版跑 `release-batch` 转 `released`；Apifox 导单份增量包（`export-batch`）或整项目全量合并包（`export-full`，选模块**根目录**）；外部导出裁剪 JSON + `INTEGRATION.md`；派生项目与总索引 `README.md` 与语义变更单 |
 
 ## 不可退让的红线
 

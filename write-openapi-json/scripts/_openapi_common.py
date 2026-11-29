@@ -190,26 +190,9 @@ def find_project_config_for_contract(contract_path: Path) -> Path | None:
     return None
 
 
-def load_validation_exceptions(
-    project_dir: Path | None = None,
-    exceptions_file: Path | None = None,
-) -> list[dict[str, Any]]:
-    """读取项目或外部文件中的 validation_exceptions 白名单。"""
-    source: Path | None = None
-    if exceptions_file is not None:
-        source = exceptions_file
-    elif project_dir is not None:
-        candidate = project_dir / "project.json"
-        if candidate.is_file():
-            source = candidate
-    if source is None or not source.is_file():
-        return []
-    payload = strict_json_loads(source.read_text(encoding="utf-8"), str(source))
-    if isinstance(payload, list):
-        raw_items = payload
-    elif isinstance(payload, dict):
-        raw_items = payload.get("validation_exceptions") or []
-    else:
+def parse_validation_exceptions(raw_items: Any) -> list[dict[str, Any]]:
+    """规范化 validation_exceptions 规则数组；结构红线永不可豁免。"""
+    if not isinstance(raw_items, list):
         return []
     out: list[dict[str, Any]] = []
     for item in raw_items:
@@ -232,6 +215,28 @@ def load_validation_exceptions(
             }
         )
     return out
+
+
+def load_validation_exceptions(
+    project_dir: Path | None = None,
+    exceptions_file: Path | None = None,
+) -> list[dict[str, Any]]:
+    """读取项目或外部文件中的 validation_exceptions 白名单。"""
+    source: Path | None = None
+    if exceptions_file is not None:
+        source = exceptions_file
+    elif project_dir is not None:
+        candidate = project_dir / "project.json"
+        if candidate.is_file():
+            source = candidate
+    if source is None or not source.is_file():
+        return []
+    payload = strict_json_loads(source.read_text(encoding="utf-8"), str(source))
+    if isinstance(payload, list):
+        return parse_validation_exceptions(payload)
+    if isinstance(payload, dict):
+        return parse_validation_exceptions(payload.get("validation_exceptions"))
+    return []
 
 
 def match_validation_exception(

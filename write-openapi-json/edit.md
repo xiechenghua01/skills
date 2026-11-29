@@ -135,7 +135,8 @@ python3 <skill 目录>/scripts/openapi_lifecycle.py remove-op \
    ```
    即使中间经历了文件拆分或模块搬迁，也能准确产出字段与标签级增删改（区分 `[仅标签/说明]` 与实体字段变更）、新标废弃及存量待清理废弃提醒。
 3. **生成交付物与发版收口**：
-   - 内部 Apifox 单份合并交付：`export-batch --project-dir <项目目录> --batch <版本号>`（导入时提醒在 Apifox 选**模块根目录**且禁开删除清理）；
+   - 内部 Apifox 单份增量交付：`export-batch --project-dir <项目目录> --batch <版本号>`（导入时提醒在 Apifox 选**模块根目录**且禁开删除清理）；
+   - 内部 Apifox 全量一次导入：`export-full --project-dir <项目目录> [--ref <WORKTREE|main|tag>] [--exclude-deprecated]`（将 `modules/` 无损合并为 `exports/full/<ver>/<project_id>-full.openapi.json`，不提交回 `modules/`）；
    - 外部对接裁剪包：`export-partner --project-dir <项目目录> --partner-name <名称> --prefix <前缀>`（产出裁剪 JSON + `INTEGRATION.md`）；
    - 刷新入口目录：`gen-readme --project-dir <项目目录> --repo-root <契约仓根目录>`；
    - 正式发版合入基线时：`release-batch --project-dir <项目目录> --batch <版本号>`（自动校验并把清单从 `draft` 转为 `released`、推进 `project.json`，打印建议的手动 Git 命令）。
