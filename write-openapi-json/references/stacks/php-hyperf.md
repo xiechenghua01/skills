@@ -24,12 +24,17 @@
 | 响应字段与嵌套结构 | Service 返回值 → Model 的 `$fillable` / `$appends` / `$hidden` / `$casts` → 关联关系 `with()` / `select()` 列 → Resource / 格式化方法 → 统一响应封装 → 分页器元数据 |
 | 业务异常分支 | Service 与 Validator 中的条件判断、`throw new BusinessException(...)`、失败错误码与提示文案 |
 
-## PHP 项目响应字段清单必记三类特例
+## PHP 项目追踪必查的四类实战细节
 
-写响应 `schema` 前先列清单，明确标记以下三类字段：
+写请求与响应 `schema` 前，除先列清单外还须逐项核对以下四类高频真实形态：
 1. **`$hidden` 字段**：Model 存在但序列化时不输出，须在清单登记原因，避免对账时误判漏写或误写入契约。
-2. **Resource / 格式化重命名字段**：数据库列名与实际输出 JSON key 不一致时，以实际输出 key 为准。
-3. **按场景裁剪的字段**：同一 Model 在列表与详情、或不同 `scene` 下返回列不同，须分别核对。
+2. **Resource / 格式化重命名字段**：数据库列名与实际输出 JSON key 不一致时，以实际输出 key 为准；**以 `area_id`、日期等为动态 key 的 PHP 关联数组**（`array_column(..., null, 'id')`、`keyBy()` 等）在 JSON 中序列化为对象而非数组，应声明为 `type: "object"` + `additionalProperties`（含中文说明），不要错写成 `array`。
+3. **FormRequest `prepareForValidation()` 与双形态/导出接口**：
+   - 先查 `prepareForValidation()`：若上传表单里的某字符串字段（如 `json_data`）在校验前被 `json_decode` 拆解校验、且接口同时读取 `$request->file()`，仍属于 `multipart/form-data`（并在该字段说明中写清 JSON 字符串格式与子键校验规则）；
+   - `export*` 导出接口不要凭名字猜二进制下载流：须确认代码究竟是生成 `.xlsx` 后返回 `{code, message, data: {url}}` 标准 JSON，还是直接输出文件响应流（`download()` / `application/octet-stream`）。
+4. **按场景裁剪与“入站路由 vs 出站外调”边界**：
+   - 同一 Model 在列表与详情、或不同 `scene` 下返回列不同，须分别核对；多分支并行开发时应核对对应版本特性分支，避免遗漏未合入分支的新增字段；
+   - Service 中通过 `Guzzle` / `Http` 主动请求外部网关/三方平台（如推送回调、拉取 token、上传媒体到三方）的代码属于**出站客户端调用**，不与本系统暴露在 `routes.php` 的入站 API 混写在同一份服务接口契约中。
 
 ---
 

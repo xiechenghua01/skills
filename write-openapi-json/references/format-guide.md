@@ -128,15 +128,15 @@
 | 代码里的迹象 | 应声明的媒体类型 |
 |---|---|
 | Request 定义了 `rules()`/`scene()` 的字段规则，Controller 用 `$request->input()` / `validated()` | `application/json` |
-| Controller 用 `$request->file()` / `$request->hasFile()`，Request 没有 JSON body 规则 | `multipart/form-data` |
-| 只读 `$request->all()` 且是表单提交 | 表单形态，按真实情况声明 |
+| Controller 用 `$request->file()` / `$request->hasFile()`（含 `prepareForValidation()` 把 `json_data` 字符串先解包后再校验的表单+文件场景） | `multipart/form-data` |
+| 明确按 OAuth2/标准表单约定读取键值对（`application/x-www-form-urlencoded`） | `application/x-www-form-urlencoded`（格式与 `application/json` 同样要求内联 `object` schema、中文说明、字段级及媒体类型级 `example`） |
 | 直接读 `php://input` 原始流 | 纯二进制，按真实情况声明 |
 
 三条纪律：
 
-1. **接口真实同时支持多种形态时才同时声明多种**，并在 `description` 里说明各形态的字段差异；只支持一种就只写一种。
+1. **接口真实同时支持多种形态时才同时声明多种**，并在 `description` 里说明各形态的字段差异；校验脚本会逐一验证每种已声明的媒体类型；只支持一种就只写一种。
 2. **不为了通过校验补 `application/json` 镜像**。接口不接受 JSON 请求体时，镜像会让调用方按错误方式传参并直接失败。这是已发生过的事故，见 pitfalls 第 7 条。
-3. **脚本报错时先分类再动手**：是契约写漏/写错，就修契约；是接口本来不属于脚本假定的形态（纯 multipart、表单、纯二进制），就保留与代码一致的真实契约，在交付说明里写清未通过项、原因与结论。
+3. **脚本报错或提示时先分类再动手**：是契约写漏/写错，就修契约；脚本对 `application/x-www-form-urlencoded`、多形态或响应凭据字段发出 `hint` 时回代码核对即可；接口确属合理特例（如业务配置实体的 `app_id`/`app_key` 入参、三方回调签名头、二进制响应），保留与代码一致的真实契约并在 `project.json` 的 `validation_exceptions` 逐条登记。
 
 判定依据不明确时，在交付说明里写出判断过程和代码出处，不要凭接口名猜。
 
@@ -298,9 +298,12 @@ Controller 通过 `$request->file(...)`、`$request->hasFile()` 等读取文件�
 - 状态、类型、来源、操作原因等枚举必须完整，不得遗漏 `null`、未知或历史兼容值。
 - 时间戳写清秒或毫秒；金额、距离、时长等写清单位。
 - 写响应 schema 前，先建立响应字段清单：Model 的 `$fillable`、`$appends`、`$hidden`、`$casts`，关联关系 select 列，格式化/Resource 方法附加字段，分页器元数据。写完后逐接口把 `properties` 字段集合与清单对账；`$hidden` 不输出、字段拆分到其他接口等差异必须逐条解释，不允许静默缺失。
-- `200` 响应的每个字段、数组项和 oneOf/anyOf/allOf 分支都必须有包含业务含义的中文 `description`，说明单位、枚举、可空等信息；不能只重复字段英文名，也不能只写"字段"等通用词。
+- `200` 响应的每个字段、数组项、`additionalProperties` 动态映射值和 oneOf/anyOf/allOf 分支都必须有包含业务含义的中文 `description`，说明单位、枚举、可空等信息；不能只重复字段英文名，也不能只写"字段"等通用词。
+- **动态键名映射对象（如 PHP 以区域 ID 或日期为 key 的关联数组）**：使用 `type: "object"` + `additionalProperties` 明确值结构并写清键语义和值字段说明；禁止只写空 `{}`。
+- **异构响应封装特例（如 OAuth2 令牌端点、第三方回调协议、直接返回二进制流的文件下载）**：必须忠实还原真实返回字段结构（例如 OAuth2 直接平铺 `access_token`，回调按对方协议返回状态字段，文件流声明 `schema: {"type": "string", "format": "binary"}`），不得硬套业务系统的 `{code, trace_id, message, data}`。
 - 有 `const` 的字段必须带 `example`，且 `example` 的类型和值与 `const` 完全一致；例如 `const: 200` 时 `example` 必须是整数 `200`，不能是字符串 `"200"`。
 - `200` 响应必须内联 `schema`；只写媒体类型级 `example` 而不写 `schema` 属于缺失，无法导入字段结构。
+- **单接口逼近 96 KiB（`98,304 B`）上限的收敛原则**：遇到数百字段的超宽遥测/日志查询接口时，优先精简冗余的跨字段复制文本与超长重复套话，绝不删减任何真实返回字段；若孤立为单文件单接口仍超限，在 `audit` 下视为 `[SINGLE-OP-EXCEED]` 可解释例外。
 
 ## 文件命名
 

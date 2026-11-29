@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import re
 import sys
@@ -19,6 +20,13 @@ from typing import Any, Callable, Iterable
 
 CHINESE = re.compile(r"[\u3400-\u9fff]")
 HTTP_METHODS = ("get", "put", "post", "delete", "options", "head", "patch", "trace")
+SUPPORTED_BODY_MEDIA_TYPES = (
+    "application/json",
+    "multipart/form-data",
+    "application/x-www-form-urlencoded",
+)
+# 结构/解析红线不允许通过白名单静默屏蔽
+NON_WAIVABLE_CODES = {"FILE-001", "FILE-002", "JSON-001", "JSON-002", "ROOT-001", "DUP-001", "FORBID-001"}
 VERSION_TAG_RE = re.compile(r"^v\d+(?:\.\d+)+$")
 TOP_LEVEL_ORDER = ("openapi", "info", "tags", "paths", "webhooks", "servers")
 
@@ -138,15 +146,164 @@ def build_openapi_wrapper(
 class Issue:
     """一条校验结果。code 稳定可引用，message 里已包含 JSON 位置。"""
 
-    __slots__ = ("code", "message", "severity")
+    __slots__ = ("code", "message", "severity", "op_key")
 
-    def __init__(self, code: str, message: str, severity: str = "error") -> None:
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        severity: str = "error",
+        op_key: tuple[str, str] | None = None,
+    ) -> None:
         self.code = code
         self.message = message
         self.severity = severity
+        self.op_key = op_key
 
     def as_dict(self) -> dict[str, str]:
         return {"code": self.code, "message": self.message, "severity": self.severity}
+
+
+_OP_LOC_RE = re.compile(r"(?:^|\$\.)paths\.(\/[^.\s]*)\.(get|put|post|delete|options|head|patch|trace)(?:\.|$)")
+
+
+def infer_op_key(issue: Issue) -> tuple[str, str] | None:
+    """优先取显式 op_key，必要时从定位消息反推 (METHOD, path)。"""
+    if issue.op_key is not None:
+        return issue.op_key
+    m = _OP_LOC_RE.search(issue.message)
+    if m:
+        return (m.group(2).upper(), m.group(1))
+    return None
+
+
+def find_project_config_for_contract(contract_path: Path) -> Path | None:
+    """沿父目录向上最多 4 层查找最近的 project.json（止步于仓库边界）。"""
+    cur = contract_path.resolve().parent
+    for _ in range(5):
+        candidate = cur / "project.json"
+        if candidate.is_file():
+            return candidate
+        if (cur / ".git").exists() or cur.parent == cur:
+            break
+        cur = cur.parent
+    return None
+
+
+def load_validation_exceptions(
+    project_dir: Path | None = None,
+    exceptions_file: Path | None = None,
+) -> list[dict[str, Any]]:
+    """读取项目或外部文件中的 validation_exceptions 白名单。"""
+    source: Path | None = None
+    if exceptions_file is not None:
+        source = exceptions_file
+    elif project_dir is not None:
+        candidate = project_dir / "project.json"
+        if candidate.is_file():
+            source = candidate
+    if source is None or not source.is_file():
+        return []
+    payload = strict_json_loads(source.read_text(encoding="utf-8"), str(source))
+    if isinstance(payload, list):
+        raw_items = payload
+    elif isinstance(payload, dict):
+        raw_items = payload.get("validation_exceptions") or []
+    else:
+        return []
+    out: list[dict[str, Any]] = []
+    for item in raw_items:
+        if not isinstance(item, dict):
+            continue
+        codes = [
+            str(c).strip()
+            for c in (item.get("codes") or [])
+            if isinstance(c, str) and str(c).strip() and str(c).strip() not in NON_WAIVABLE_CODES
+        ]
+        path_pat = str(item.get("path") or "").strip()
+        if not codes or not path_pat:
+            continue
+        out.append(
+            {
+                "method": str(item.get("method") or "*").strip().upper(),
+                "path": path_pat,
+                "codes": set(codes),
+                "reason": str(item.get("reason") or "已在项目配置登记合法契约例外").strip(),
+            }
+        )
+    return out
+
+
+def match_validation_exception(
+    issue: Issue, exceptions: list[dict[str, Any]]
+) -> dict[str, Any] | None:
+    """命中白名单时返回对应规则条目；结构红线永不豁免。"""
+    if issue.severity != "error" or issue.code in NON_WAIVABLE_CODES or not exceptions:
+        return None
+    op_key = infer_op_key(issue)
+    if op_key is None:
+        return None
+    method, route = op_key
+    for rule in exceptions:
+        if issue.code not in rule["codes"]:
+            continue
+        rule_method = rule["method"]
+        if rule_method != "*" and rule_method != method:
+            continue
+        if fnmatch.fnmatchcase(route, rule["path"]):
+            return rule
+    return None
+
+
+def apply_validation_exceptions(
+    issues: list[Issue], exceptions: list[dict[str, Any]]
+) -> list[Issue]:
+    """将白名单命中的错误降级为 severity='waived' 并附上原因。"""
+    if not exceptions:
+        return issues
+    for issue in issues:
+        matched = match_validation_exception(issue, exceptions)
+        if matched is not None:
+            issue.severity = "waived"
+            reason = matched["reason"]
+            if "[已豁免:" not in issue.message:
+                issue.message = f"{issue.message} [已豁免: {reason}]"
+    return issues
+
+
+def schema_is_binary_download(schema: Any) -> bool:
+    """判断响应 schema 是否显式描述二进制文件下载流。"""
+    return isinstance(schema, dict) and schema.get("format") == "binary" and schema_type_is(schema, "string")
+
+
+def parse_cli_flags(args: list[str]) -> tuple[bool, Path | None, Path | None, bool, list[str]]:
+    """解析通用校验脚本参数，保持位置文件参数兼容。"""
+    as_json = False
+    no_exceptions = False
+    project_dir: Path | None = None
+    exceptions_file: Path | None = None
+    files: list[str] = []
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        if tok == "--json":
+            as_json = True
+        elif tok == "--no-exceptions":
+            no_exceptions = True
+        elif tok == "--project-dir" and i + 1 < len(args):
+            project_dir = Path(args[i + 1]).expanduser().resolve()
+            i += 1
+        elif tok == "--exceptions" and i + 1 < len(args):
+            exceptions_file = Path(args[i + 1]).expanduser().resolve()
+            i += 1
+        elif tok.startswith("--project-dir="):
+            project_dir = Path(tok.split("=", 1)[1]).expanduser().resolve()
+        elif tok.startswith("--exceptions="):
+            exceptions_file = Path(tok.split("=", 1)[1]).expanduser().resolve()
+        else:
+            files.append(tok)
+        i += 1
+    return as_json, project_dir, exceptions_file, no_exceptions, files
 
 
 def has_chinese(value: Any) -> bool:
@@ -227,19 +384,24 @@ def run_cli(
     validate_one: Callable[[Path], list[Issue]],
     cross_file: bool = False,
 ) -> int:
-    """统一处理参数、输出格式与退出码。
+    """统一处理参数、例外豁免、输出格式与退出码。
 
-    用法: <script> [--json] <file> [more files...]
+    用法: <script> [--json] [--project-dir <dir>] [--exceptions <file>] [--no-exceptions] <file> [more files...]
     cross_file=True 时，多文件会额外比对路径冲突。
     """
-    args = list(argv[1:])
-    as_json = "--json" in args
-    args = [a for a in args if a != "--json"]
-    if not args:
-        print(f"用法: {Path(argv[0]).name} [--json] <file.openapi.json> [更多文件...]", file=sys.stderr)
+    as_json, project_dir, exceptions_file, no_exceptions, file_args = parse_cli_flags(list(argv[1:]))
+    if not file_args:
+        print(
+            f"用法: {Path(argv[0]).name} [--json] [--project-dir <dir>] [--exceptions <file>] <file.openapi.json> [更多文件...]",
+            file=sys.stderr,
+        )
         return 2
 
-    files = [Path(a).expanduser().resolve() for a in args]
+    files = [Path(a).expanduser().resolve() for a in file_args]
+    explicit_exceptions = (
+        [] if no_exceptions else load_validation_exceptions(project_dir=project_dir, exceptions_file=exceptions_file)
+    )
+    cached_auto: dict[Path, list[dict[str, Any]]] = {}
     results: list[dict[str, Any]] = []
     seen: dict[str, str] = {}
 
@@ -260,6 +422,16 @@ def run_cli(
                         )
                     else:
                         seen[key] = str(path)
+
+        if not no_exceptions:
+            if explicit_exceptions:
+                apply_validation_exceptions(issues, explicit_exceptions)
+            elif project_dir is None and exceptions_file is None:
+                cfg_path = find_project_config_for_contract(path)
+                if cfg_path is not None:
+                    if cfg_path not in cached_auto:
+                        cached_auto[cfg_path] = load_validation_exceptions(exceptions_file=cfg_path)
+                    apply_validation_exceptions(issues, cached_auto[cfg_path])
 
         results.append(
             {
@@ -282,6 +454,7 @@ def run_cli(
     else:
         for result in results:
             errors = [i for i in result["issues"] if i["severity"] == "error"]
+            waived = [i for i in result["issues"] if i["severity"] == "waived"]
             hints = [i for i in result["issues"] if i["severity"] == "hint"]
             if errors:
                 # 失败信息必须落在 stdout：多数 Agent 只采集 stdout，写 stderr 等于没报错。
@@ -290,7 +463,10 @@ def run_cli(
                     print(f"- [{item['code']}] {item['message']}")
                 print(f"问题总数: {len(errors)}")
             else:
-                print(f"{check_name} 校验通过: {result['file']}")
+                suffix = f"（已豁免 {len(waived)} 项）" if waived else ""
+                print(f"{check_name} 校验通过: {result['file']}{suffix}")
+            for item in waived:
+                print(f"已豁免: [{item['code']}] {item['message']}")
             for item in hints:
                 print(f"提示: [{item['code']}] {item['message']}")
 

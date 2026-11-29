@@ -2,23 +2,30 @@
 """OpenAPI 契约生命周期与上下文控制工具（Stage 1 核心实现）。
 
 提供以下子命令，用于在独立契约仓中安全维护多项目 OpenAPI 文档：
-- audit          盘点模块体积、单接口分布、重复键与跨文件重复路径
-- index          生成轻量接口索引（不含 schema，控制模型上下文）
-- extract-op     按 METHOD + path 提取单个接口用于小窗口修订
-- upsert-op      校验并原子写回单个接口（支持大版本累积 tag 与不加 tag 补漏）
-- deprecate-op   标记接口 deprecated: true 并写清废弃说明（不直接物理删除）
-- split          按业务分组 + 语义路径名将超限模块拆分为 <= max-bytes 子文件
-- semantic-diff  基于 Git 快照或目录跨文件语义比对，生成字段级变更报告
-- export-batch   按批次清单导出单份合并交付文件（默认给 Apifox 一次导入）
-- export-partner 按前缀/标签/路径裁剪导出外部对接 JSON 与 INTEGRATION.md
-- gen-readme     确定性派生人类可读的项目入口 README.md
-- compare-issues 比对校验 JSON 输出，确保没有隐藏的新增问题
+- init-project     初始化跨项目总索引与单项目目录脚手架
+- ingest-check     入仓前批量体检多份 Apifox 导出（重复路径、抓取鉴权头、非 200、疑似出站）
+- audit            盘点模块体积、单接口超限分布、重复键与跨文件重复路径
+- validate-project 一键运行三项校验（支持 project.json 例外白名单）
+- index            生成轻量接口索引（不含 schema，控制模型上下文）
+- extract-op       按 METHOD + path 提取单个接口用于小窗口修订
+- upsert-op        校验并原子写回单个接口（支持大版本累积 tag 与不加 tag 补漏）
+- deprecate-op     标记接口 deprecated: true 并写清废弃说明（不直接物理删除）
+- remove-op        仅对已标废弃（或 --force）的接口执行物理移除并记录清单
+- retag-batch      安全批量替换/清理版本标签并验证语义守恒
+- release-batch    将批次清单从 draft 转为 released 并推进基线配置
+- split            按业务分组 + 语义路径名将超限模块拆分为 <= max-bytes 子文件
+- semantic-diff    基于 Git 快照或目录跨文件语义比对，生成字段与标签级变更报告
+- export-batch     按批次清单导出单份合并交付文件（默认给 Apifox 一次导入）
+- export-partner   按前缀/标签/路径裁剪导出外部对接 JSON 与 INTEGRATION.md
+- gen-readme       确定性派生项目入口 README.md 及可选跨项目总索引 README.md
+- compare-issues   比对校验 JSON 输出，确保没有隐藏的新增问题
 """
 
 from __future__ import annotations
 
 import argparse
 import copy
+import datetime as dt
 import hashlib
 import re
 import subprocess
@@ -28,11 +35,14 @@ from pathlib import Path
 from typing import Any
 
 from _openapi_common import (
+    apply_validation_exceptions,
     build_openapi_wrapper,
     dump_openapi_json,
     find_duplicate_operations,
     index_project_operations,
     iter_operations,
+    load_validation_exceptions,
+    match_validation_exception,
     primary_business_tag,
     strict_json_loads,
 )
@@ -41,6 +51,20 @@ import validate_openapi_request_contract
 import validate_openapi_response_contract
 
 DEFAULT_MAX_BYTES = 98304  # 96 KiB 首轮实验参考上限
+KEBAB_ID_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+CAPTURE_HEADER_NAMES = {
+    "cookie",
+    "idsrvsession",
+    "useragent",
+    "host",
+    "accept",
+    "acceptencoding",
+    "acceptlanguage",
+    "connection",
+    "referer",
+    "origin",
+    "contentlength",
+}
 
 
 def load_json_file(path: Path) -> Any:
@@ -87,24 +111,107 @@ def load_project_config(project_dir: Path) -> dict[str, Any]:
     return {"project_id": project_dir.name, "display_name": project_dir.name}
 
 
-def validate_contract_file(path: Path) -> list[dict[str, str]]:
-    """运行全部三项契约校验，返回错误条目列表。"""
-    issues = []
-    for validator in (
-        validate_openapi,
-        validate_openapi_request_contract,
-        validate_openapi_response_contract,
-    ):
-        for issue in validator.validate(path):
-            if issue.severity == "error":
-                issues.append(issue.as_dict())
-    return issues
+def run_all_validators_on_files(
+    files: list[Path],
+    exceptions: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """对一批规范文件运行三项契约校验，统一应用例外白名单并返回结构化汇总。"""
+    exc_list = exceptions or []
+    seen: dict[str, str] = {}
+    file_results: list[dict[str, Any]] = []
+    matched_rule_ids: set[int] = set()
+    total_errors = 0
+    total_waived = 0
+    total_hints = 0
+
+    for path in files:
+        issues: list[validate_openapi.Issue] = []
+        for validator in (
+            validate_openapi,
+            validate_openapi_request_contract,
+            validate_openapi_response_contract,
+        ):
+            issues.extend(validator.validate(path))
+
+        doc = None
+        try:
+            doc = load_json_file(path)
+        except Exception:
+            doc = None
+        if isinstance(doc, dict):
+            for route, method, _, _ in iter_operations(doc):
+                rkey = f"{method.upper()} {route}"
+                if rkey in seen and seen[rkey] != str(path):
+                    issues.append(
+                        validate_openapi.Issue(
+                            "DUP-001",
+                            f"路径冲突：{rkey} 同时出现在 {seen[rkey]} 与 {path}，同一接口只能在一份契约里定义",
+                        )
+                    )
+                else:
+                    seen[rkey] = str(path)
+
+        if exc_list:
+            for iss in issues:
+                rule = match_validation_exception(iss, exc_list)
+                if rule is not None:
+                    matched_rule_ids.add(id(rule))
+            apply_validation_exceptions(issues, exc_list)
+
+        errs = [i.as_dict() for i in issues if i.severity == "error"]
+        waived = [i.as_dict() for i in issues if i.severity == "waived"]
+        hints = [i.as_dict() for i in issues if i.severity == "hint"]
+        total_errors += len(errs)
+        total_waived += len(waived)
+        total_hints += len(hints)
+        file_results.append(
+            {
+                "file": str(path),
+                "ok": len(errs) == 0,
+                "errors": errs,
+                "waived": waived,
+                "hints": hints,
+            }
+        )
+
+    unused_rules = [
+        {
+            "method": r["method"],
+            "path": r["path"],
+            "codes": sorted(r["codes"]),
+            "reason": r["reason"],
+        }
+        for r in exc_list
+        if id(r) not in matched_rule_ids
+    ]
+
+    return {
+        "ok": total_errors == 0,
+        "total_errors": total_errors,
+        "total_waived": total_waived,
+        "total_hints": total_hints,
+        "files": file_results,
+        "unused_exceptions": unused_rules,
+    }
+
+
+def validate_contract_file(
+    path: Path,
+    exceptions: list[dict[str, Any]] | None = None,
+) -> list[dict[str, str]]:
+    """运行全部三项契约校验，应用例外白名单后返回未豁免的错误条目列表。"""
+    res = run_all_validators_on_files([path], exceptions=exceptions)
+    return res["files"][0]["errors"] if res["files"] else []
 
 
 def validate_single_operation_doc(
-    route: str, method: str, operation: dict[str, Any], file_name: str
+    route: str,
+    method: str,
+    operation: dict[str, Any],
+    file_name: str,
+    exceptions: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, str]]:
-    """在临时规范文件中校验单个操作（跳过跨文件重复检查）。"""
+    """在临时规范文件中校验单个操作（跳过跨文件重复检查并继承项目白名单）。"""
     wrapper = build_openapi_wrapper(
         {},
         "单接口原子校验",
@@ -115,7 +222,24 @@ def validate_single_operation_doc(
     with tempfile.TemporaryDirectory() as tmp_dir:
         tmp_path = Path(tmp_dir) / file_name
         tmp_path.write_text(dump_openapi_json(wrapper), encoding="utf-8")
-        return validate_contract_file(tmp_path)
+        return validate_contract_file(tmp_path, exceptions=exceptions)
+
+
+def sync_doc_top_tags(doc: dict[str, Any]) -> None:
+    """根据当前文档实际保留的操作重构/去重顶层 tags 声明。"""
+    existing_meta = {
+        t["name"]: t
+        for t in (doc.get("tags") or [])
+        if isinstance(t, dict) and isinstance(t.get("name"), str)
+    }
+    ordered: list[str] = []
+    seen: set[str] = set()
+    for _, _, op, _ in iter_operations(doc):
+        for tag in op.get("tags") or []:
+            if isinstance(tag, str) and tag.strip() and tag not in seen:
+                seen.add(tag)
+                ordered.append(tag)
+    doc["tags"] = [existing_meta.get(t, {"name": t}) for t in ordered] or [{"name": "default"}]
 
 
 def slugify_ascii(text: str) -> str:
@@ -289,29 +413,51 @@ def update_manifest(
 
 def cmd_audit(args: argparse.Namespace) -> int:
     proj = Path(args.project_dir)
+    max_bytes = getattr(args, "max_bytes", DEFAULT_MAX_BYTES)
     docs = load_modules_from_dir(proj / "modules")
     dups = find_duplicate_operations(docs)
     total_bytes = 0
     total_ops = 0
-    op_sizes: list[int] = []
+    op_sizes: list[tuple[int, str, str, str]] = []
+    splittable_oversized: list[tuple[str, int, int]] = []
+    single_oversized: list[tuple[str, int, str]] = []
+
     for path, doc in docs.items():
         raw_bytes = len(path.read_bytes())
         total_bytes += raw_bytes
         cnt = 0
-        for _, method, op, _ in iter_operations(doc):
+        ops_in_file: list[tuple[str, str]] = []
+        for route, method, op, _ in iter_operations(doc):
             cnt += 1
+            ops_in_file.append((method.upper(), route))
             wrapped = build_openapi_wrapper({}, "single", "single", "1.0.0", {"/x": {method: op}})
-            op_sizes.append(len(dump_openapi_json(wrapped).encode("utf-8")))
+            sz = len(dump_openapi_json(wrapped).encode("utf-8"))
+            op_sizes.append((sz, method.upper(), route, str(path.relative_to(proj))))
         total_ops += cnt
         ver = (doc.get("info") or {}).get("version", "")
-        print(f"  - {path.relative_to(proj)}: {raw_bytes:,} B ({raw_bytes / 1024:.1f} KiB), {cnt} ops, info.version={ver}")
+        rel = str(path.relative_to(proj))
+        print(f"  - {rel}: {raw_bytes:,} B ({raw_bytes / 1024:.1f} KiB), {cnt} ops, info.version={ver}")
+        if raw_bytes > max_bytes:
+            if cnt > 1:
+                splittable_oversized.append((rel, raw_bytes, cnt))
+            elif cnt == 1:
+                m, r = ops_in_file[0]
+                single_oversized.append((rel, raw_bytes, f"{m} {r}"))
 
-    op_sizes.sort()
-    mid = op_sizes[len(op_sizes) // 2] if op_sizes else 0
-    min_sz = op_sizes[0] if op_sizes else 0
-    max_sz = op_sizes[-1] if op_sizes else 0
+    op_sizes.sort(key=lambda x: x[0])
+    mid = op_sizes[len(op_sizes) // 2][0] if op_sizes else 0
+    min_sz = op_sizes[0][0] if op_sizes else 0
+    max_sz = op_sizes[-1][0] if op_sizes else 0
     print(f"Files: {len(docs)}, Raw ops: {total_ops}, Total bytes: {total_bytes:,} B ({total_bytes / 1024:.1f} KiB)")
-    print(f"Single-op wrapped sizes: min={min_sz:,} B, median={mid:,} B, max={max_sz:,} B")
+    print(f"Single-op wrapped sizes: min={min_sz:,} B, median={mid:,} B, max={max_sz:,} B (cap={max_bytes:,} B)")
+    if splittable_oversized:
+        print(f"Splittable oversized files ({len(splittable_oversized)}):")
+        for rel, b, c in splittable_oversized:
+            print(f"  [SPLIT-CANDIDATE] {rel}: {b:,} B ({c} ops)")
+    if single_oversized:
+        print(f"Single-op oversized exceptions ({len(single_oversized)}):")
+        for rel, b, op_desc in single_oversized:
+            print(f"  [SINGLE-OP-EXCEED] {rel}: {b:,} B ({op_desc})")
     if dups:
         print(f"Cross-file duplicate operations detected ({len(dups)}):")
         for m, r, files in dups:
@@ -319,6 +465,228 @@ def cmd_audit(args: argparse.Namespace) -> int:
             print(f"  [DUP] {m} {r} -> {', '.join(rels)}")
         return 1
     print("Cross-file duplicate operations: 0")
+    return 0
+
+
+def cmd_validate_project(args: argparse.Namespace) -> int:
+    proj = Path(args.project_dir)
+    docs = load_modules_from_dir(proj / "modules")
+    if not docs:
+        print(f"未在 {proj / 'modules'} 下找到任何 *.openapi.json 文件", file=sys.stderr)
+        return 2
+    exceptions = load_validation_exceptions(project_dir=proj)
+    res = run_all_validators_on_files(list(docs.keys()), exceptions=exceptions)
+    unused_fail = bool(args.strict_exceptions and res["unused_exceptions"])
+
+    if args.json:
+        payload = dict(res)
+        payload["project_dir"] = str(proj)
+        if unused_fail:
+            payload["ok"] = False
+        print(dump_openapi_json(payload), end="")
+        return 0 if payload["ok"] else 1
+
+    print(
+        f"Project validation: {len(res['files'])} files, "
+        f"errors={res['total_errors']}, waived={res['total_waived']}, hints={res['total_hints']}"
+    )
+    for f in res["files"]:
+        rel = str(Path(f["file"]).relative_to(proj))
+        for err in f["errors"]:
+            print(f"  [ERROR] {rel} [{err['code']}] {err['message']}")
+        for w in f["waived"]:
+            print(f"  [WAIVED] {rel} [{w['code']}] {w['message']}")
+    if res["unused_exceptions"]:
+        print(f"Unused validation_exceptions rules ({len(res['unused_exceptions'])}):")
+        for u in res["unused_exceptions"]:
+            print(f"  [UNUSED] {u['method']} {u['path']} {u['codes']} — {u['reason']}")
+    if res["total_errors"] or unused_fail:
+        print("Project validation FAILED.")
+        return 1
+    print("Project validation PASSED.")
+    return 0
+
+
+def cmd_init_project(args: argparse.Namespace) -> int:
+    project_id = args.project_id.strip()
+    if not KEBAB_ID_RE.fullmatch(project_id):
+        print(f"project_id 必须是 kebab-case: {project_id}", file=sys.stderr)
+        return 2
+    repo_root = Path(args.repo_root).expanduser().resolve() if args.repo_root else Path.cwd().resolve()
+    proj = repo_root / "projects" / project_id
+    mods = proj / "modules"
+    mods.mkdir(parents=True, exist_ok=True)
+
+    gitignore = repo_root / ".gitignore"
+    if not gitignore.exists():
+        gitignore.write_text(".DS_Store\n__pycache__/\n*.pyc\ntmp/\n.idea/\n.vscode/\n", encoding="utf-8")
+
+    cfg_path = proj / "project.json"
+    if cfg_path.exists():
+        print(f"project.json already exists (preserved): {cfg_path}")
+    else:
+        cfg = {
+            "project_id": project_id,
+            "display_name": args.display_name,
+            "stack": args.stack,
+            "source_repo": args.source_repo or "",
+            "latest_version": args.latest_version or "v1.0.0",
+            "base_tag": "",
+            "validation_exceptions": [],
+            "partner_defaults": {
+                "staging_url": "TBD",
+                "prod_url": "TBD",
+                "auth_scheme": "Bearer JWT（不写入单接口契约）",
+                "headers": ["Authorization: Bearer <token>"],
+                "response_envelope": "统一 HTTP 200 JSON：{code, trace_id, message, data}",
+            },
+        }
+        cfg_path.write_text(dump_openapi_json(cfg), encoding="utf-8")
+        print(f"Initialized project config -> {cfg_path}")
+
+    cmd_gen_readme(argparse.Namespace(project_dir=str(proj), repo_root=str(repo_root)))
+    return 0
+
+
+def cmd_ingest_check(args: argparse.Namespace) -> int:
+    input_paths: list[Path] = []
+    for raw in args.inputs or []:
+        input_paths.append(Path(raw).expanduser().resolve())
+    if args.input_dir:
+        input_dir = Path(args.input_dir).expanduser().resolve()
+        input_paths.extend(sorted(input_dir.glob("*.json")))
+    unique_paths = list(dict.fromkeys(input_paths))
+    if not unique_paths:
+        print("请通过 --inputs 或 --input-dir 提供至少一个导出 JSON 文件", file=sys.stderr)
+        return 2
+
+    op_sources: dict[tuple[str, str], list[tuple[str, dict[str, Any]]]] = {}
+    file_summaries: list[dict[str, Any]] = []
+    suspicious_headers: list[dict[str, str]] = []
+    non_200_ops: list[dict[str, Any]] = []
+    outbound_candidates: list[dict[str, str]] = []
+    forbidden_hits: list[dict[str, Any]] = []
+
+    for path in unique_paths:
+        try:
+            doc = strict_json_loads(path.read_text(encoding="utf-8"), str(path))
+        except Exception as exc:
+            file_summaries.append({"file": str(path), "error": str(exc), "ops": 0})
+            continue
+        if not isinstance(doc, dict):
+            file_summaries.append({"file": str(path), "error": "根节点不是对象", "ops": 0})
+            continue
+
+        top_forbid = sorted(set(validate_openapi.FORBIDDEN_KEYS) & set(doc))
+        if top_forbid or doc.get("servers"):
+            forbidden_hits.append(
+                {
+                    "file": path.name,
+                    "top_forbidden": top_forbid,
+                    "has_servers": bool(doc.get("servers")),
+                }
+            )
+
+        cnt = 0
+        for route, method, op, _ in iter_operations(doc):
+            cnt += 1
+            m_up = method.upper()
+            op_sources.setdefault((m_up, route), []).append((path.name, op))
+
+            for param in op.get("parameters") or []:
+                if isinstance(param, dict) and param.get("in") == "header":
+                    norm = validate_openapi.normalize_field_name(param.get("name"))
+                    if norm in validate_openapi.AUTH_FIELD_NAMES or norm in CAPTURE_HEADER_NAMES:
+                        suspicious_headers.append(
+                            {
+                                "file": path.name,
+                                "method": m_up,
+                                "path": route,
+                                "header": str(param.get("name")),
+                            }
+                        )
+
+            resps = op.get("responses") or {}
+            extra_codes = [str(k) for k in resps if str(k) != "200"] if isinstance(resps, dict) else []
+            if "200" not in (resps if isinstance(resps, dict) else {}) or extra_codes:
+                non_200_ops.append(
+                    {"file": path.name, "method": m_up, "path": route, "codes": sorted(str(k) for k in resps)}
+                )
+
+            text_blob = f"{route} {op.get('summary', '')} {op.get('description', '')}".lower()
+            if "http://" in text_blob or "https://" in text_blob or "/openapi/" in route.lower():
+                outbound_candidates.append(
+                    {"file": path.name, "method": m_up, "path": route, "summary": str(op.get("summary", ""))}
+                )
+
+        file_summaries.append({"file": path.name, "ops": cnt, "bytes": len(path.read_bytes())})
+
+    duplicates: list[dict[str, Any]] = []
+    for (m_up, route), occ in sorted(op_sources.items()):
+        if len(occ) > 1:
+            first_op = occ[0][1]
+            identical = all(o == first_op for _, o in occ[1:])
+            duplicates.append(
+                {
+                    "method": m_up,
+                    "path": route,
+                    "files": [fn for fn, _ in occ],
+                    "identical": identical,
+                }
+            )
+
+    report = {
+        "files": file_summaries,
+        "unique_operations": len(op_sources),
+        "duplicates": duplicates,
+        "suspicious_headers": suspicious_headers,
+        "non_200_operations": non_200_ops,
+        "outbound_candidates": outbound_candidates,
+        "top_level_cleanup": forbidden_hits,
+    }
+
+    if args.json:
+        out_text = dump_openapi_json(report)
+    else:
+        lines = [
+            "# Apifox 导出入仓预检报告（ingest-check）",
+            "",
+            f"- 扫描文件数：{len(file_summaries)} 份 · 去重后唯一接口：{len(op_sources)} 个",
+            f"- 跨文件重复接口：{len(duplicates)} 个 · 疑似抓包/鉴权头：{len(suspicious_headers)} 处 · 含非 200 响应：{len(non_200_ops)} 个 · 疑似出站调用候选：{len(outbound_candidates)} 个",
+            "",
+            "## 1. 输入文件盘点",
+        ]
+        for fs in file_summaries:
+            if "error" in fs:
+                lines.append(f"- `{fs['file']}` — 解析失败：{fs['error']}")
+            else:
+                lines.append(f"- `{fs['file']}` — {fs['ops']} ops ({fs['bytes']:,} B)")
+        lines += ["", "## 2. 跨导出重复接口"]
+        for d in duplicates:
+            tag = "内容完全一致" if d["identical"] else "定义存在差异，须回代码裁决"
+            lines.append(f"- `{d['method']} {d['path']}`（{tag}）-> {', '.join(d['files'])}")
+        if not duplicates:
+            lines.append("- （无）")
+        lines += ["", "## 3. 疑似抓包/网关鉴权 Header（入仓前核查清理）"]
+        for sh in suspicious_headers:
+            lines.append(f"- `{sh['method']} {sh['path']}` (`{sh['file']}`): header `{sh['header']}`")
+        if not suspicious_headers:
+            lines.append("- （无）")
+        lines += ["", "## 4. 非 200 / 缺失 200 响应清单"]
+        for nr in non_200_ops:
+            lines.append(f"- `{nr['method']} {nr['path']}` (`{nr['file']}`): codes={nr['codes']}")
+        if not non_200_ops:
+            lines.append("- （无）")
+        lines += ["", "## 5. 疑似出站/三方外调候选（人工核对路由表后决定保留或剔除）"]
+        for oc in outbound_candidates:
+            lines.append(f"- `{oc['method']} {oc['path']}` — {oc['summary']} (`{oc['file']}`)")
+        if not outbound_candidates:
+            lines.append("- （无）")
+        out_text = "\n".join(lines) + "\n"
+
+    if args.out:
+        Path(args.out).write_text(out_text, encoding="utf-8")
+    print(out_text, end="")
     return 0
 
 
@@ -413,7 +781,8 @@ def cmd_upsert_op(args: argparse.Namespace) -> int:
     append_batch_tag_idempotent(op, args.batch)
 
     if not args.skip_validate:
-        errors = validate_single_operation_doc(route, method, op, "single-op-check.openapi.json")
+        exceptions = load_validation_exceptions(project_dir=proj)
+        errors = validate_single_operation_doc(route, method, op, "single-op-check.openapi.json", exceptions=exceptions)
         if errors:
             print(f"原子写回被拦截：{method.upper()} {route} 未通过契约校验：", file=sys.stderr)
             for err in errors:
@@ -446,11 +815,7 @@ def cmd_upsert_op(args: argparse.Namespace) -> int:
         )
 
     doc.setdefault("paths", {}).setdefault(route, {})[method] = op
-    top_names = {t["name"] for t in doc.get("tags", []) if isinstance(t, dict) and "name" in t}
-    for tag in op.get("tags") or []:
-        if tag not in top_names:
-            doc.setdefault("tags", []).append({"name": tag})
-            top_names.add(tag)
+    sync_doc_top_tags(doc)
 
     # 仅正式大版本变更才更新模块 info.version；日常补漏不修改版本号（C15）
     if args.batch:
@@ -496,11 +861,7 @@ def cmd_deprecate_op(args: argparse.Namespace) -> int:
     append_batch_tag_idempotent(op, args.batch)
     if args.batch:
         doc.setdefault("info", {})["version"] = args.batch
-        top_names = {t["name"] for t in doc.get("tags", []) if isinstance(t, dict) and "name" in t}
-        for tag in op.get("tags") or []:
-            if tag not in top_names:
-                doc.setdefault("tags", []).append({"name": tag})
-                top_names.add(tag)
+        sync_doc_top_tags(doc)
         update_manifest(
             proj,
             args.batch,
@@ -516,6 +877,201 @@ def cmd_deprecate_op(args: argparse.Namespace) -> int:
 
     target_path.write_text(dump_openapi_json(doc), encoding="utf-8")
     print(f"Deprecated {key[0]} {key[1]} in {target_path.relative_to(proj)}")
+    return 0
+
+
+def cmd_remove_op(args: argparse.Namespace) -> int:
+    proj = Path(args.project_dir)
+    docs = load_modules_from_dir(proj / "modules")
+    idx = index_project_operations(docs)
+    key = (args.method.upper(), args.path)
+    if key not in idx:
+        print(f"Operation not found: {key[0]} {key[1]}", file=sys.stderr)
+        return 1
+    target_path = Path(idx[key]["file"])
+    doc = docs[target_path]
+    method_low = args.method.lower()
+    op = doc["paths"][args.path][method_low]
+    if not args.force and not bool(op.get("deprecated", False)):
+        print(
+            f"拒绝直接物理删除未标废弃的接口 {key[0]} {key[1]}；请先运行 deprecate-op 或在确认下线后传 --force",
+            file=sys.stderr,
+        )
+        return 1
+
+    del doc["paths"][args.path][method_low]
+    if not doc["paths"][args.path]:
+        del doc["paths"][args.path]
+
+    rel_mod = str(target_path.relative_to(proj))
+    if not doc["paths"]:
+        target_path.unlink()
+        print(f"Removed {key[0]} {key[1]} and deleted empty module {rel_mod}")
+    else:
+        sync_doc_top_tags(doc)
+        if args.batch:
+            doc.setdefault("info", {})["version"] = args.batch
+        target_path.write_text(dump_openapi_json(doc), encoding="utf-8")
+        print(f"Removed {key[0]} {key[1]} from {rel_mod}")
+
+    if args.batch:
+        mpath = proj / "batches" / args.batch / "manifest.json"
+        if mpath.exists():
+            manifest = load_json_file(mpath)
+            for cat in ("added", "modified", "deprecated"):
+                manifest[cat] = [
+                    x
+                    for x in (manifest.get(cat) or [])
+                    if not (x.get("method") == key[0] and x.get("path") == args.path)
+                ]
+            mpath.write_text(dump_openapi_json(manifest), encoding="utf-8")
+        update_manifest(
+            proj,
+            args.batch,
+            "removed",
+            {
+                "method": key[0],
+                "path": args.path,
+                "module": rel_mod,
+                "reason": args.reason,
+            },
+            base_tag=args.base_tag,
+        )
+    return 0
+
+
+def cmd_retag_batch(args: argparse.Namespace) -> int:
+    if not args.remove and not args.to_tag:
+        print("必须指定 --to <新标签> 或 --remove", file=sys.stderr)
+        return 2
+    proj = Path(args.project_dir)
+    docs = load_modules_from_dir(proj / "modules")
+    before_idx = index_project_operations(docs)
+
+    def strip_tags(op_obj: dict[str, Any]) -> dict[str, Any]:
+        c = copy.deepcopy(op_obj)
+        c.pop("tags", None)
+        return c
+
+    before_core = {k: strip_tags(v["operation"]) for k, v in before_idx.items()}
+    from_tag = args.from_tag.strip()
+    to_tag = "" if args.remove else str(args.to_tag).strip()
+
+    changed_ops = 0
+    changed_files: list[str] = []
+    updated_docs: dict[Path, dict[str, Any]] = {}
+
+    for path, doc in docs.items():
+        file_dirty = False
+        new_doc = copy.deepcopy(doc)
+        for _, _, op, _ in iter_operations(new_doc):
+            orig_tags = [t for t in (op.get("tags") or []) if isinstance(t, str) and t.strip()]
+            if from_tag in orig_tags:
+                new_tags: list[str] = []
+                for t in orig_tags:
+                    cand = to_tag if t == from_tag else t
+                    if cand and cand not in new_tags:
+                        new_tags.append(cand)
+                if not new_tags:
+                    new_tags = ["default"]
+                if new_tags != orig_tags:
+                    op["tags"] = new_tags
+                    changed_ops += 1
+                    file_dirty = True
+
+        if not args.no_info_version:
+            info = new_doc.get("info")
+            if isinstance(info, dict) and info.get("version") == from_tag:
+                info["version"] = to_tag or "1.0.0"
+                file_dirty = True
+
+        if file_dirty:
+            sync_doc_top_tags(new_doc)
+            updated_docs[path] = new_doc
+            changed_files.append(str(path.relative_to(proj)))
+
+    after_merged = {**docs, **updated_docs}
+    after_idx = index_project_operations(after_merged)
+    if set(before_idx.keys()) != set(after_idx.keys()):
+        raise RuntimeError("标签替换守恒校验失败：接口集合发生变化")
+    for k in before_core:
+        if before_core[k] != strip_tags(after_idx[k]["operation"]):
+            raise RuntimeError(f"标签替换守恒校验失败：除标签外字段发生变化 {k[0]} {k[1]}")
+
+    if not args.dry_run:
+        for path, new_doc in updated_docs.items():
+            path.write_text(dump_openapi_json(new_doc), encoding="utf-8")
+
+        cfg_path = proj / "project.json"
+        if cfg_path.exists():
+            pconf = load_json_file(cfg_path)
+            if pconf.get("latest_version") == from_tag and to_tag:
+                pconf["latest_version"] = to_tag
+                cfg_path.write_text(dump_openapi_json(pconf), encoding="utf-8")
+            base_tag_val = str(pconf.get("base_tag") or "")
+            if from_tag and from_tag in base_tag_val:
+                print(f"Note: project.json base_tag ({base_tag_val}) still references '{from_tag}'; update manually if git tag was renamed.")
+
+        if args.migrate_manifest and to_tag:
+            old_m = proj / "batches" / from_tag / "manifest.json"
+            new_dir = proj / "batches" / to_tag
+            new_m = new_dir / "manifest.json"
+            if old_m.exists():
+                if new_m.exists():
+                    print(f"目标清单已存在，未覆盖：{new_m}", file=sys.stderr)
+                    return 1
+                manifest = load_json_file(old_m)
+                manifest["batch"] = to_tag
+                new_dir.mkdir(parents=True, exist_ok=True)
+                new_m.write_text(dump_openapi_json(manifest), encoding="utf-8")
+                old_m.unlink()
+                try:
+                    old_m.parent.rmdir()
+                except OSError:
+                    pass
+
+    action_label = f"'{from_tag}' -> {'(removed)' if not to_tag else repr(to_tag)}"
+    mode_label = "[DRY-RUN] " if args.dry_run else ""
+    print(f"{mode_label}Retagged {action_label}: {changed_ops} ops across {len(changed_files)} files (conservation PASSED).")
+    return 0
+
+
+def cmd_release_batch(args: argparse.Namespace) -> int:
+    proj = Path(args.project_dir)
+    pconf = load_project_config(proj)
+    project_id = str(pconf.get("project_id") or proj.name)
+    batch = args.batch.strip()
+    mpath = proj / "batches" / batch / "manifest.json"
+    if not mpath.exists():
+        print(f"批次清单不存在：{mpath}", file=sys.stderr)
+        return 1
+
+    docs = load_modules_from_dir(proj / "modules")
+    exceptions = load_validation_exceptions(project_dir=proj)
+    val_res = run_all_validators_on_files(list(docs.keys()), exceptions=exceptions)
+    if not val_res["ok"]:
+        print(f"发版拦截：存在 {val_res['total_errors']} 项未豁免校验错误，请先修复后再发布", file=sys.stderr)
+        return 1
+
+    git_tag = (args.git_tag or f"{project_id}/{batch}").strip()
+    manifest = load_json_file(mpath)
+    if not args.dry_run:
+        manifest["status"] = "released"
+        manifest["released_tag"] = git_tag
+        manifest["released_at"] = dt.datetime.now().astimezone().isoformat(timespec="seconds")
+        mpath.write_text(dump_openapi_json(manifest), encoding="utf-8")
+
+        pconf["latest_version"] = batch
+        pconf["base_tag"] = git_tag
+        (proj / "project.json").write_text(dump_openapi_json(pconf), encoding="utf-8")
+        cmd_gen_readme(argparse.Namespace(project_dir=str(proj), repo_root=None))
+
+    mode = "[DRY-RUN] " if args.dry_run else ""
+    print(f"{mode}Released batch '{batch}' -> manifest status=released, base_tag={git_tag} (waived={val_res['total_waived']}).")
+    print(f"Suggested git commands (run manually after review):")
+    print(f"  git add projects/{project_id}")
+    print(f"  git commit -m \"chore({project_id}): release {batch}\"")
+    print(f"  git tag -a {git_tag} -m \"{project_id} {batch}\"")
     return 0
 
 
@@ -536,6 +1092,16 @@ def flatten_schema_props(schema: Any, prefix: str = "") -> dict[str, dict[str, A
                     "description": child.get("description"),
                 }
                 out.update(flatten_schema_props(child, fpath))
+    add_props = schema.get("additionalProperties")
+    if isinstance(add_props, dict):
+        add_prefix = f"{prefix}{{*}}" if prefix else "{*}"
+        out[add_prefix] = {
+            "type": add_props.get("type"),
+            "required": False,
+            "enum": add_props.get("enum"),
+            "description": add_props.get("description"),
+        }
+        out.update(flatten_schema_props(add_props, add_prefix))
     items = schema.get("items")
     if isinstance(items, dict):
         out.update(flatten_schema_props(items, f"{prefix}[]"))
@@ -551,6 +1117,10 @@ def diff_operation_fields(old_op: dict[str, Any], new_op: dict[str, Any]) -> lis
     changes: list[str] = []
     if bool(old_op.get("deprecated", False)) != bool(new_op.get("deprecated", False)):
         changes.append(f"deprecated: {bool(old_op.get('deprecated', False))} -> {bool(new_op.get('deprecated', False))}")
+    old_tags = list(old_op.get("tags") or [])
+    new_tags = list(new_op.get("tags") or [])
+    if old_tags != new_tags:
+        changes.append(f"tags 变更: {old_tags} -> {new_tags}")
     if old_op.get("summary") != new_op.get("summary"):
         changes.append(f"summary: '{old_op.get('summary')}' -> '{new_op.get('summary')}'")
     if old_op.get("description") != new_op.get("description"):
@@ -586,8 +1156,17 @@ def diff_operation_fields(old_op: dict[str, Any], new_op: dict[str, Any]) -> lis
             changes.append(f"请求体修改字段 {k}")
 
     def resp_props(op: dict[str, Any]) -> dict[str, dict[str, Any]]:
-        media = (((op.get("responses") or {}).get("200") or {}).get("content") or {}).get("application/json") or {}
-        return flatten_schema_props(media.get("schema"))
+        content = ((op.get("responses") or {}).get("200") or {}).get("content") or {}
+        if not isinstance(content, dict):
+            return {}
+        merged: dict[str, dict[str, Any]] = {}
+        for media, mobj in content.items():
+            if not isinstance(mobj, dict):
+                continue
+            prefix_media = "" if media == "application/json" else f"({media}) "
+            for fk, fv in flatten_schema_props(mobj.get("schema")).items():
+                merged[f"{prefix_media}{fk}"] = fv
+        return merged
 
     old_r, new_r = resp_props(old_op), resp_props(new_op)
     for k in sorted(set(new_r) - set(old_r)):
@@ -597,6 +1176,9 @@ def diff_operation_fields(old_op: dict[str, Any], new_op: dict[str, Any]) -> lis
     for k in sorted(set(old_r) & set(new_r)):
         if old_r[k] != new_r[k]:
             changes.append(f"响应修改字段 {k}")
+
+    if not changes:
+        changes.append("请求/响应示例或格式细节更新")
 
     return changes
 
@@ -634,10 +1216,23 @@ def cmd_semantic_diff(args: argparse.Namespace) -> int:
         new_op = target_idx[k]["operation"]
         if old_op != new_op:
             field_changes = diff_operation_fields(old_op, new_op)
+            scope = (
+                "contract_changed"
+                if any(old_op.get(sk) != new_op.get(sk) for sk in ("deprecated", "parameters", "requestBody", "responses"))
+                else "tags_or_meta_only"
+            )
             if not old_op.get("deprecated", False) and new_op.get("deprecated", False):
                 newly_deprecated.append({"method": k[0], "path": k[1], "summary": new_op.get("summary", ""), "changes": field_changes})
             else:
-                modified.append({"method": k[0], "path": k[1], "summary": new_op.get("summary", ""), "changes": field_changes})
+                modified.append(
+                    {
+                        "method": k[0],
+                        "path": k[1],
+                        "summary": new_op.get("summary", ""),
+                        "change_scope": scope,
+                        "changes": field_changes,
+                    }
+                )
         elif new_op.get("deprecated", False):
             existing_deprecated.append({"method": k[0], "path": k[1], "summary": new_op.get("summary", "")})
 
@@ -672,9 +1267,10 @@ def cmd_semantic_diff(args: argparse.Namespace) -> int:
         if not added:
             lines.append("- （无）")
 
-        lines += ["", "## 2. 更新接口（字段级变更）"]
+        lines += ["", "## 2. 更新接口（字段与标签变更）"]
         for item in modified:
-            lines.append(f"- `{item['method']} {item['path']}` — {item['summary']}")
+            badge = " [仅标签/说明]" if item.get("change_scope") == "tags_or_meta_only" else ""
+            lines.append(f"- `{item['method']} {item['path']}` — {item['summary']}{badge}")
             for ch in item["changes"]:
                 lines.append(f"  - {ch}")
         if not modified:
@@ -738,8 +1334,13 @@ def cmd_export_batch(args: argparse.Namespace) -> int:
     out_text = dump_openapi_json(doc)
     out_file.write_text(out_text, encoding="utf-8")
 
-    errors = validate_contract_file(out_file)
+    exceptions = load_validation_exceptions(project_dir=proj)
+    val = run_all_validators_on_files([out_file], exceptions=exceptions)
+    errors = val["files"][0]["errors"]
+    waived = val["files"][0]["waived"]
     print(f"Exported single merged batch file: {out_file} ({len(out_text.encode('utf-8')):,} B, {len(targets)} ops)")
+    if waived:
+        print(f"Batch export waived {len(waived)} registered exception(s).")
     if errors:
         print(f"Validation reported {len(errors)} error(s) in batch export:")
         for err in errors:
@@ -824,8 +1425,13 @@ def cmd_export_partner(args: argparse.Namespace) -> int:
     md_path = out_dir / "INTEGRATION.md"
     md_path.write_text("\n".join(md) + "\n", encoding="utf-8")
 
-    errors = validate_contract_file(json_path)
+    exceptions = load_validation_exceptions(project_dir=proj)
+    val = run_all_validators_on_files([json_path], exceptions=exceptions)
+    errors = val["files"][0]["errors"]
+    waived = val["files"][0]["waived"]
     print(f"Exported partner bundle -> {json_path} + {md_path} ({len(selected_list)} ops)")
+    if waived:
+        print(f"Partner export waived {len(waived)} registered exception(s).")
     if errors:
         print(f"Validation reported {len(errors)} error(s) in partner export:")
         for err in errors:
@@ -835,8 +1441,42 @@ def cmd_export_partner(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_gen_readme(args: argparse.Namespace) -> int:
-    proj = Path(args.project_dir)
+def render_repo_readme(repo_root: Path) -> None:
+    """扫描 projects/* 确定性刷新契约仓根目录 README.md 跨项目总索引。"""
+    projects_dir = repo_root / "projects"
+    rows: list[str] = []
+    if projects_dir.exists():
+        for pdir in sorted(p for p in projects_dir.iterdir() if p.is_dir()):
+            pconf = load_project_config(pdir)
+            docs = load_modules_from_dir(pdir / "modules")
+            op_cnt = sum(1 for doc in docs.values() for _ in iter_operations(doc))
+            pid = str(pconf.get("project_id") or pdir.name)
+            dname = str(pconf.get("display_name") or pid)
+            stack = str(pconf.get("stack") or "php-hyperf")
+            ver = str(pconf.get("latest_version") or "—")
+            btag = str(pconf.get("base_tag") or "—")
+            rows.append(
+                f"| `{pid}` | [{dname}](projects/{pid}/README.md) | `{stack}` | `{ver}` | `{btag}` | {len(docs)} 份 / {op_cnt} 个 |"
+            )
+
+    lines = [
+        "# API Contracts 多项目接口契约仓库",
+        "",
+        "> 本文件跨项目汇总表可由 `openapi_lifecycle.py gen-readme --repo-root .` 自动更新。",
+        "",
+        "## 项目列表",
+        "",
+        "| 项目 ID | 入口目录 | 技术栈 | 最新版本 | 基线 Git Tag | 规模 |",
+        "|---|---|---|---|---|---|",
+    ]
+    lines.extend(rows or ["| — | 尚无项目 | — | — | — | — |"])
+    lines.append("")
+    out = repo_root / "README.md"
+    out.write_text("\n".join(lines), encoding="utf-8")
+    print(f"Generated repository root catalog README -> {out} ({len(rows)} project(s))")
+
+
+def generate_single_project_readme(proj: Path) -> None:
     pconf = load_project_config(proj)
     docs = load_modules_from_dir(proj / "modules")
     idx = index_project_operations(docs)
@@ -852,6 +1492,7 @@ def cmd_gen_readme(args: argparse.Namespace) -> int:
             deprecated_items.append((method, route, op.get("summary", "")))
 
     batches = sorted((proj / "batches").glob("*/manifest.json")) if (proj / "batches").exists() else []
+    exceptions = load_validation_exceptions(project_dir=proj)
     lines = [
         f"# {pconf.get('display_name', proj.name)} 接口契约入口目录",
         "",
@@ -859,7 +1500,7 @@ def cmd_gen_readme(args: argparse.Namespace) -> int:
         "",
         f"- 技术栈适配器：`{pconf.get('stack', 'php-hyperf')}`",
         f"- 当前最新大版本：`{pconf.get('latest_version', 'N/A')}`（上一版本基线：`{pconf.get('base_tag', 'N/A')}`）",
-        f"- 维护文件数：{len(docs)} 份 · 活跃接口：{len(idx) - len(deprecated_items)} 个 · 待确认退场废弃接口：{len(deprecated_items)} 个",
+        f"- 维护文件数：{len(docs)} 份 · 活跃接口：{len(idx) - len(deprecated_items)} 个 · 待确认退场废弃接口：{len(deprecated_items)} 个 · 已登记校验例外：{len(exceptions)} 条",
         "",
         "## 各业务模块接口清单（按 Apifox 目录聚合）",
         "",
@@ -892,9 +1533,27 @@ def cmd_gen_readme(args: argparse.Namespace) -> int:
             )
         lines.append("")
 
+    if exceptions:
+        lines += ["## 已登记的合法校验例外", "", "| 方法 | 路径模式 | 例外规则码 | 原因说明 |", "|---|---|---|---|"]
+        for ex in exceptions:
+            lines.append(f"| `{ex['method']}` | `{ex['path']}` | {', '.join(sorted(ex['codes']))} | {ex['reason']} |")
+        lines.append("")
+
     out = proj / "README.md"
     out.write_text("\n".join(lines), encoding="utf-8")
     print(f"Generated project catalog README -> {out} ({len(idx)} ops)")
+
+
+def cmd_gen_readme(args: argparse.Namespace) -> int:
+    proj_arg = getattr(args, "project_dir", None)
+    repo_arg = getattr(args, "repo_root", None)
+    if not proj_arg and not repo_arg:
+        print("必须至少提供 --project-dir 或 --repo-root", file=sys.stderr)
+        return 2
+    if proj_arg:
+        generate_single_project_readme(Path(proj_arg))
+    if repo_arg:
+        render_repo_readme(Path(repo_arg))
     return 0
 
 
@@ -931,8 +1590,28 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="write-openapi-json 契约生命周期工具")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
+    p_init = sub.add_parser("init-project")
+    p_init.add_argument("--repo-root")
+    p_init.add_argument("--project-id", required=True)
+    p_init.add_argument("--display-name", required=True)
+    p_init.add_argument("--stack", default="php-hyperf")
+    p_init.add_argument("--source-repo")
+    p_init.add_argument("--latest-version")
+
+    p_ing = sub.add_parser("ingest-check")
+    p_ing.add_argument("--inputs", nargs="+")
+    p_ing.add_argument("--input-dir")
+    p_ing.add_argument("--json", action="store_true")
+    p_ing.add_argument("--out")
+
     p_audit = sub.add_parser("audit")
     p_audit.add_argument("--project-dir", required=True)
+    p_audit.add_argument("--max-bytes", type=int, default=DEFAULT_MAX_BYTES)
+
+    p_vp = sub.add_parser("validate-project")
+    p_vp.add_argument("--project-dir", required=True)
+    p_vp.add_argument("--json", action="store_true")
+    p_vp.add_argument("--strict-exceptions", action="store_true")
 
     p_idx = sub.add_parser("index")
     p_idx.add_argument("--project-dir", required=True)
@@ -963,6 +1642,30 @@ def main() -> int:
     p_dep.add_argument("--base-tag")
     p_dep.add_argument("--reason", required=True)
 
+    p_rem = sub.add_parser("remove-op")
+    p_rem.add_argument("--project-dir", required=True)
+    p_rem.add_argument("--method", required=True)
+    p_rem.add_argument("--path", required=True)
+    p_rem.add_argument("--batch")
+    p_rem.add_argument("--base-tag")
+    p_rem.add_argument("--reason", required=True)
+    p_rem.add_argument("--force", action="store_true")
+
+    p_ret = sub.add_parser("retag-batch")
+    p_ret.add_argument("--project-dir", required=True)
+    p_ret.add_argument("--from", dest="from_tag", required=True)
+    p_ret.add_argument("--to", dest="to_tag")
+    p_ret.add_argument("--remove", action="store_true")
+    p_ret.add_argument("--no-info-version", action="store_true")
+    p_ret.add_argument("--migrate-manifest", action="store_true")
+    p_ret.add_argument("--dry-run", action="store_true")
+
+    p_rel = sub.add_parser("release-batch")
+    p_rel.add_argument("--project-dir", required=True)
+    p_rel.add_argument("--batch", required=True)
+    p_rel.add_argument("--git-tag")
+    p_rel.add_argument("--dry-run", action="store_true")
+
     p_diff = sub.add_parser("semantic-diff")
     p_diff.add_argument("--repo-root", required=True)
     p_diff.add_argument("--modules-rel", required=True)
@@ -984,7 +1687,8 @@ def main() -> int:
     p_ep.add_argument("--include-deprecated", action="store_true")
 
     p_rm = sub.add_parser("gen-readme")
-    p_rm.add_argument("--project-dir", required=True)
+    p_rm.add_argument("--project-dir")
+    p_rm.add_argument("--repo-root")
 
     p_cmp = sub.add_parser("compare-issues")
     p_cmp.add_argument("--before", required=True)
@@ -992,12 +1696,18 @@ def main() -> int:
 
     args = parser.parse_args()
     handlers = {
+        "init-project": cmd_init_project,
+        "ingest-check": cmd_ingest_check,
         "audit": cmd_audit,
+        "validate-project": cmd_validate_project,
         "index": cmd_index,
         "extract-op": cmd_extract_op,
         "split": cmd_split,
         "upsert-op": cmd_upsert_op,
         "deprecate-op": cmd_deprecate_op,
+        "remove-op": cmd_remove_op,
+        "retag-batch": cmd_retag_batch,
+        "release-batch": cmd_release_batch,
         "semantic-diff": cmd_semantic_diff,
         "export-batch": cmd_export_batch,
         "export-partner": cmd_export_partner,

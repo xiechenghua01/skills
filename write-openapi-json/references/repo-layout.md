@@ -35,7 +35,21 @@
   "stack": "php-hyperf",
   "source_repo": "git@...:uav-operations-control-system.git",
   "latest_version": "v1.6.3.2",
-  "base_tag": "uav-operations-control-system/v1.6.4.1",
+  "base_tag": "uav-operations-control-system/v1.6.3.1",
+  "validation_exceptions": [
+    {
+      "method": "*",
+      "path": "/syncConfig/*",
+      "codes": ["AUTH-002"],
+      "reason": "配置管理实体本身持久化和校验第三方平台 app_id / app_key，非网关公共鉴权"
+    },
+    {
+      "method": "POST",
+      "path": "/callback",
+      "codes": ["AUTH-001", "AUTH-002"],
+      "reason": "第三方回调协议固定携带 signature 头与 appID 请求字段"
+    }
+  ],
   "partner_defaults": {
     "staging_url": "https://staging-api.example.com",
     "prod_url": "https://api.example.com",
@@ -50,17 +64,23 @@
 
 ## 二、版本控制、分支与大版本标签纪律
 
-1. **轻量分支隔离**：
+1. **初始化与存量导出预检**：
+   - 新建项目优先运行 `openapi_lifecycle.py init-project` 初始化脚手架；
+   - 接管零散导出的多份 Apifox JSON 前，先运行 `ingest-check` 扫描跨导出重复路径、抓包残留头（`cookie`、`idsrv.session`）、非 `200` 响应与疑似出站外调候选，完成分诊后再迁移入 `modules/`。
+2. **轻量分支隔离与发版定版**：
    - `main`：保存已确认/已发布的稳定基线。
-   - 需求分支（如 `feat/<project_id>/<version>`）：大版本开发期间在分支上修订并生成联调变更单；上线定版合入 `main` 后，打项目级 Git tag（如 `uav-operations-control-system/v1.6.3.2`）冻结快照，并更新 `project.json` 的 `base_tag` 与 `latest_version`。
-2. **大版本打 tag，日常补漏不打 tag**：
+   - 需求分支（如 `feat/<project_id>/<version>`）：大版本开发期间在分支上修订并生成联调变更单；上线定版并经 `release-batch` 将清单由 `draft` 转为 `released`、推进 `project.json` 后合入 `main`，再按工具提示打项目级 Git tag（如 `<project_id>/v1.6.3.2`）冻结快照。
+   - 历史版本标签误标时，使用 `retag-batch --from <旧标签> --to <新标签>` 做守恒替换，禁止手工批量正则替换破坏业务 `tags[0]`。
+3. **大版本打 tag，日常补漏不打 tag**：
    - **正式大版本**：传入 `--batch <version>`，操作级 `tags` 保留旧版本标签并幂等追加新版本标签（**业务目录标签死守 `tags[0]`**），模块 `info.version` 同步更新为 `<version>`，并记录到 `batches/<version>/manifest.json`。
    - **日常查缺补漏**：补充遗漏字段、更正类型、完善测试异常说明时，**不传 `--batch`、不加版本标签、不改 `info.version`**，只需在 `git commit` 说明中写清改动接口与内容。
-3. **跨版本语义对比**：
-   - `semantic-diff` 从两个 Git tag（或基线 tag ↔ 当前工作区）加载全量 `modules/`，按 `METHOD + 原始路径` 重建跨文件索引，**完全免疫文件拆分或模块搬迁**，精准输出前端联调（vs `base_tag`）或历史回顾（vs 任意指定 tag）的字段级变更报告。
-4. **废弃接口生命周期**：
+4. **合法校验例外白名单**：
+   - 遇到业务实体自带 `app_id`/`app_key`、三方回调签名头、二进制流下载等真实特例，在 `project.json` 的 `validation_exceptions` 按 `(method, path, codes, reason)` 显式登记，再运行 `validate-project` / `upsert-op` / `export-batch`，禁止滥用 `--skip-validate` 关闭全量检查。
+5. **跨版本语义对比**：
+   - `semantic-diff` 从两个 Git tag（或基线 tag ↔ 当前工作区）加载全量 `modules/`，按 `METHOD + 原始路径` 重建跨文件索引，**完全免疫文件拆分或模块搬迁**，精准输出字段与标签级变更报告（区分 `[仅标签/说明]` 与实体字段变更）。
+6. **废弃与物理下线生命周期**：
    - 先使用 `deprecate-op` 标记 `"deprecated": true` 并在 `description` 写明替代接口；
-   - 每次大版本通过 `semantic-diff` / `gen-readme` 汇总提醒仍在废弃期的接口，经**人工确认老客户端已全部下线**后，才执行物理删除。
+   - 每次大版本通过 `semantic-diff` / `gen-readme` 汇总提醒仍在废弃期的接口，经**人工确认老客户端已全部下线**后，再使用 `remove-op` 执行安全物理移除并记入清单 `removed`；最后用 `gen-readme --repo-root` 同步刷新项目与根索引。
 
 ---
 

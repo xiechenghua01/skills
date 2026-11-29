@@ -374,6 +374,419 @@ class LifecycleAndValidationTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertIn("Conservation check PASSED: 1/1", proc.stdout)
 
+            audit_proc = run_tool("openapi_lifecycle.py", "audit", "--project-dir", str(proj), "--max-bytes", "2000")
+            self.assertEqual(audit_proc.returncode, 0)
+            self.assertIn("[SINGLE-OP-EXCEED]", audit_proc.stdout)
+
+    def test_form_urlencoded_binary_download_and_auth_scoping(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            # 1) OAuth2 form-urlencoded login + access_token in 200 response -> PASSES with hints
+            oauth_op = make_min_op("密码模式登录", "认证管理")
+            oauth_op["parameters"] = []
+            oauth_op["requestBody"] = {
+                "required": True,
+                "content": {
+                    "application/x-www-form-urlencoded": {
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "username": {"type": "string", "description": "登录账号", "example": "admin"},
+                                "password": {"type": "string", "description": "登录密码", "example": "Pass123"},
+                            },
+                            "required": ["username", "password"],
+                        },
+                        "example": {"username": "admin", "password": "Pass123"},
+                    }
+                },
+            }
+            oauth_op["responses"]["200"]["content"]["application/json"]["schema"]["properties"]["data"]["properties"]["access_token"] = {
+                "type": "string",
+                "description": "颁发的 Bearer 访问令牌",
+                "example": "jwt-sample",
+            }
+            p_oauth = tmp_dir / "auth-token.openapi.json"
+            p_oauth.write_text(
+                lc.dump_openapi_json(lc.build_openapi_wrapper({}, "认证", "登录", "1.0.0", {"/oauth/token": {"post": oauth_op}})),
+                encoding="utf-8",
+            )
+            for script in ("validate_openapi.py", "validate_openapi_request_contract.py", "validate_openapi_response_contract.py"):
+                pr = run_tool(script, str(p_oauth))
+                self.assertEqual(pr.returncode, 0, pr.stdout + pr.stderr)
+            struct_out = run_tool("validate_openapi.py", str(p_oauth)).stdout
+            self.assertIn("BODY-006", struct_out)
+            self.assertIn("AUTH-003", struct_out)
+
+            # 2) Unknown text/plain requestBody still rejected by BODY-004 + REQ-004
+            bad_media_op = copy.deepcopy(oauth_op)
+            bad_media_op["requestBody"]["content"] = {
+                "text/plain": {"schema": {"type": "string", "description": "纯文本", "example": "hi"}}
+            }
+            p_bad_media = tmp_dir / "bad-media.openapi.json"
+            p_bad_media.write_text(
+                lc.dump_openapi_json(lc.build_openapi_wrapper({}, "Bad", "Desc", "1.0.0", {"/raw": {"post": bad_media_op}})),
+                encoding="utf-8",
+            )
+            self.assertIn("BODY-004", run_tool("validate_openapi.py", str(p_bad_media)).stdout)
+            self.assertIn("REQ-004", run_tool("validate_openapi_request_contract.py", str(p_bad_media)).stdout)
+
+            # 3) Binary download 200 response -> PASSES with RESP-003 hint
+            bin_op = make_min_op("导出二进制表格", "统计导出")
+            bin_op["responses"]["200"] = {
+                "description": "文件下载流",
+                "content": {
+                    "application/octet-stream": {
+                        "schema": {"type": "string", "format": "binary", "description": "导出的 Excel 文件流"}
+                    }
+                },
+            }
+            p_bin = tmp_dir / "binary-export.openapi.json"
+            p_bin.write_text(
+                lc.dump_openapi_json(lc.build_openapi_wrapper({}, "Export", "Binary", "1.0.0", {"/export/file": {"get": bin_op}})),
+                encoding="utf-8",
+            )
+            for script in ("validate_openapi.py", "validate_openapi_request_contract.py", "validate_openapi_response_contract.py"):
+                pr = run_tool(script, str(p_bin))
+                self.assertEqual(pr.returncode, 0, pr.stdout + pr.stderr)
+            self.assertIn("RESP-003", run_tool("validate_openapi.py", str(p_bin)).stdout)
+
+            # 4) RequestBody carrying app_id still triggers AUTH-002 error when unwaived
+            auth_req_op = copy.deepcopy(oauth_op)
+            auth_req_op["requestBody"] = {
+                "required": True,
+                "content": {
+                    "application/json": {
+                        "schema": {
+                            "type": "object",
+                            "properties": {"app_id": {"type": "string", "description": "平台应用标识", "example": "app01"}},
+                            "required": ["app_id"],
+                        },
+                        "example": {"app_id": "app01"},
+                    }
+                },
+            }
+            p_auth_req = tmp_dir / "req-auth.openapi.json"
+            p_auth_req.write_text(
+                lc.dump_openapi_json(lc.build_openapi_wrapper({}, "Cfg", "Desc", "1.0.0", {"/syncConfig/save": {"post": auth_req_op}})),
+                encoding="utf-8",
+            )
+            pr_auth = run_tool("validate_openapi.py", str(p_auth_req))
+            self.assertEqual(pr_auth.returncode, 1)
+            self.assertIn("AUTH-002", pr_auth.stdout)
+
+    def test_dual_media_types_and_additional_properties_checked(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            # Dual media types: valid JSON + invalid multipart (missing binary field) MUST BOTH be checked!
+            dual_op = make_min_op("双形态上传", "附件管理")
+            dual_op["requestBody"] = {
+                "required": True,
+                "content": {
+                    "application/json": {
+                        "schema": {
+                            "type": "object",
+                            "properties": {"name": {"type": "string", "description": "文件名称", "example": "demo.pdf"}},
+                            "required": ["name"],
+                        },
+                        "example": {"name": "demo.pdf"},
+                    },
+                    "multipart/form-data": {
+                        "schema": {
+                            "type": "object",
+                            "properties": {"remark": {"type": "string", "description": "上传备注说明", "example": "备注"}},
+                            "required": ["remark"],
+                        },
+                        "example": {"remark": "备注"},
+                    },
+                },
+            }
+            p_dual = tmp_dir / "dual-media.openapi.json"
+            p_dual.write_text(
+                lc.dump_openapi_json(lc.build_openapi_wrapper({}, "Dual", "Desc", "1.0.0", {"/upload/dual": {"post": dual_op}})),
+                encoding="utf-8",
+            )
+            p_struct = run_tool("validate_openapi.py", str(p_dual))
+            self.assertEqual(p_struct.returncode, 1)
+            self.assertIn("BODY-005", p_struct.stdout)
+            self.assertIn("MP-006", p_struct.stdout)
+            p_req = run_tool("validate_openapi_request_contract.py", str(p_dual))
+            self.assertEqual(p_req.returncode, 1)
+            self.assertIn("REQ-021", p_req.stdout)
+            self.assertIn("REQ-007", p_req.stdout)
+
+            # additionalProperties missing Chinese description caught by RES-003
+            map_op = make_min_op("动态映射查询", "统计管理")
+            map_op["responses"]["200"]["content"]["application/json"]["schema"]["properties"]["data"] = {
+                "type": "object",
+                "description": "按区域编码聚合统计映射",
+                "additionalProperties": {
+                    "type": "object",
+                    "properties": {"count": {"type": "integer"}},
+                },
+            }
+            p_map = tmp_dir / "dyn-map.openapi.json"
+            p_map.write_text(
+                lc.dump_openapi_json(lc.build_openapi_wrapper({}, "Map", "Desc", "1.0.0", {"/stats/area": {"get": map_op}})),
+                encoding="utf-8",
+            )
+            p_resp = run_tool("validate_openapi_response_contract.py", str(p_map))
+            self.assertEqual(p_resp.returncode, 1)
+            self.assertIn("RES-003", p_resp.stdout)
+
+    def test_validation_exceptions_retag_release_remove_and_ingest(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "contracts-repo"
+            proj = repo / "projects" / "demo-ops"
+
+            # 1) init-project
+            p_init = run_tool(
+                "openapi_lifecycle.py",
+                "init-project",
+                "--repo-root",
+                str(repo),
+                "--project-id",
+                "demo-ops",
+                "--display-name",
+                "演示管控系统",
+            )
+            self.assertEqual(p_init.returncode, 0, p_init.stderr)
+            self.assertTrue((repo / ".gitignore").exists())
+            self.assertTrue((repo / "README.md").exists())
+            self.assertTrue((proj / "project.json").exists())
+
+            # Configure validation_exceptions + attempt forbidden JSON-002 waiver (must be ignored!)
+            pconf = json.loads((proj / "project.json").read_text(encoding="utf-8"))
+            pconf["latest_version"] = "v1.6.4.1"
+            pconf["validation_exceptions"] = [
+                {
+                    "method": "POST",
+                    "path": "/syncConfig/*",
+                    "codes": ["AUTH-002", "FORBID-001"],
+                    "reason": "配置接口持久化和校验第三方平台 app_id",
+                },
+                {
+                    "method": "POST",
+                    "path": "/callback",
+                    "codes": ["AUTH-001", "AUTH-002"],
+                    "reason": "外部回调固定传参 signature 和 appID",
+                },
+            ]
+            (proj / "project.json").write_text(lc.dump_openapi_json(pconf), encoding="utf-8")
+
+            # 2) upsert-op with registered exception passes cleanly
+            sync_op = make_min_op("保存同步配置", "系统配置", ["v1.6.4.1"])
+            sync_op["parameters"] = []
+            sync_op["requestBody"] = {
+                "required": True,
+                "content": {
+                    "application/json": {
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "app_id": {"type": "string", "description": "第三方平台应用ID", "example": "demo-app"}
+                            },
+                            "required": ["app_id"],
+                        },
+                        "example": {"app_id": "demo-app"},
+                    }
+                },
+            }
+            cb_op = make_min_op("第三方回执回调", "外部对接", ["v1.6.4.1"])
+            cb_op["parameters"] = [
+                {
+                    "name": "signature",
+                    "in": "header",
+                    "description": "HMAC 回调签名头",
+                    "required": True,
+                    "example": "sig-demo",
+                    "schema": {"type": "string"},
+                }
+            ]
+            cb_op["requestBody"] = {
+                "required": True,
+                "content": {
+                    "application/json": {
+                        "schema": {
+                            "type": "object",
+                            "properties": {"appID": {"type": "string", "description": "接入方标识", "example": "ext-1"}},
+                            "required": ["appID"],
+                        },
+                        "example": {"appID": "ext-1"},
+                    }
+                },
+            }
+            for idx_num, (rpath, rop) in enumerate([("/syncConfig/save", sync_op), ("/callback", cb_op)], start=1):
+                op_f = Path(tmp) / f"op_{idx_num}.json"
+                op_f.write_text(
+                    lc.dump_openapi_json(
+                        {
+                            "target_file": "modules/config/sync.openapi.json",
+                            "method": "post",
+                            "path": rpath,
+                            "operation": rop,
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                up = run_tool(
+                    "openapi_lifecycle.py",
+                    "upsert-op",
+                    "--project-dir",
+                    str(proj),
+                    "--op-file",
+                    str(op_f),
+                    "--batch",
+                    "v1.6.4.1",
+                )
+                self.assertEqual(up.returncode, 0, up.stdout + up.stderr)
+
+            # validate-project & export-batch pass with waived exceptions
+            vp = run_tool("openapi_lifecycle.py", "validate-project", "--project-dir", str(proj), "--strict-exceptions")
+            self.assertEqual(vp.returncode, 0, vp.stdout + vp.stderr)
+            self.assertIn("waived=3", vp.stdout)
+
+            eb = run_tool("openapi_lifecycle.py", "export-batch", "--project-dir", str(proj), "--batch", "v1.6.4.1")
+            self.assertEqual(eb.returncode, 0, eb.stdout + eb.stderr)
+
+            # Ensure FORBID-001 can NEVER be waived even when listed in validation_exceptions
+            bad_doc = json.loads((proj / "modules" / "config" / "sync.openapi.json").read_text(encoding="utf-8"))
+            bad_doc["components"] = {"schemas": {}}
+            (proj / "modules" / "config" / "sync.openapi.json").write_text(lc.dump_openapi_json(bad_doc), encoding="utf-8")
+            vp_forbid = run_tool("openapi_lifecycle.py", "validate-project", "--project-dir", str(proj))
+            self.assertEqual(vp_forbid.returncode, 1)
+            self.assertIn("FORBID-001", vp_forbid.stdout)
+            del bad_doc["components"]
+            (proj / "modules" / "config" / "sync.openapi.json").write_text(lc.dump_openapi_json(bad_doc), encoding="utf-8")
+
+            # 3) Git init + retag-batch v1.6.4.1 -> v1.6.3.1 + semantic-diff detects tags change
+            subprocess.run(["git", "-C", str(repo), "init", "-b", "main"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True)
+            subprocess.run(["git", "-C", str(repo), "config", "user.email", "test@example.local"], check=True)
+            subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "-m", "v1.6.4.1 baseline"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo), "tag", "demo-ops/v1.6.4.1"], check=True)
+
+            rt = run_tool(
+                "openapi_lifecycle.py",
+                "retag-batch",
+                "--project-dir",
+                str(proj),
+                "--from",
+                "v1.6.4.1",
+                "--to",
+                "v1.6.3.1",
+                "--migrate-manifest",
+            )
+            self.assertEqual(rt.returncode, 0, rt.stdout + rt.stderr)
+            self.assertTrue((proj / "batches" / "v1.6.3.1" / "manifest.json").exists())
+            self.assertFalse((proj / "batches" / "v1.6.4.1").exists())
+
+            sd = run_tool(
+                "openapi_lifecycle.py",
+                "semantic-diff",
+                "--repo-root",
+                str(repo),
+                "--modules-rel",
+                "projects/demo-ops/modules",
+                "--base",
+                "demo-ops/v1.6.4.1",
+                "--target",
+                "WORKTREE",
+                "--json",
+            )
+            self.assertEqual(sd.returncode, 0, sd.stderr)
+            sd_json = json.loads(sd.stdout)
+            self.assertEqual(len(sd_json["modified"]), 2)
+            self.assertTrue(all(m["change_scope"] == "tags_or_meta_only" for m in sd_json["modified"]))
+            self.assertTrue(any("tags 变更" in ch for m in sd_json["modified"] for ch in m["changes"]))
+
+            # 4) release-batch flips draft -> released & updates project.json
+            rel = run_tool("openapi_lifecycle.py", "release-batch", "--project-dir", str(proj), "--batch", "v1.6.3.1")
+            self.assertEqual(rel.returncode, 0, rel.stdout + rel.stderr)
+            rel_manifest = json.loads((proj / "batches" / "v1.6.3.1" / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(rel_manifest["status"], "released")
+            rel_pconf = json.loads((proj / "project.json").read_text(encoding="utf-8"))
+            self.assertEqual(rel_pconf["base_tag"], "demo-ops/v1.6.3.1")
+
+            # 5) remove-op requires deprecated: true unless --force, then removes cleanly
+            rem_fail = run_tool(
+                "openapi_lifecycle.py",
+                "remove-op",
+                "--project-dir",
+                str(proj),
+                "--method",
+                "POST",
+                "--path",
+                "/callback",
+                "--reason",
+                "测试拒绝未标废弃删除",
+            )
+            self.assertEqual(rem_fail.returncode, 1)
+            self.assertEqual(
+                run_tool(
+                    "openapi_lifecycle.py",
+                    "deprecate-op",
+                    "--project-dir",
+                    str(proj),
+                    "--method",
+                    "POST",
+                    "--path",
+                    "/callback",
+                    "--batch",
+                    "v1.6.3.2",
+                    "--reason",
+                    "旧回调接口计划下线",
+                ).returncode,
+                0,
+            )
+            rem_ok = run_tool(
+                "openapi_lifecycle.py",
+                "remove-op",
+                "--project-dir",
+                str(proj),
+                "--method",
+                "POST",
+                "--path",
+                "/callback",
+                "--batch",
+                "v1.6.3.2",
+                "--reason",
+                "老接入方已切换完毕",
+            )
+            self.assertEqual(rem_ok.returncode, 0, rem_ok.stderr)
+            m_rem = json.loads((proj / "batches" / "v1.6.3.2" / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual([(x["method"], x["path"]) for x in m_rem["removed"]], [("POST", "/callback")])
+
+            # 6) gen-readme --repo-root refreshes root index
+            self.assertEqual(
+                run_tool("openapi_lifecycle.py", "gen-readme", "--project-dir", str(proj), "--repo-root", str(repo)).returncode,
+                0,
+            )
+            self.assertIn("demo-ops", (repo / "README.md").read_text(encoding="utf-8"))
+
+            # 7) ingest-check catches cross-export duplicates, capture headers, non-200 & outbound candidates
+            exp1 = Path(tmp) / "export-1.openapi.json"
+            exp2 = Path(tmp) / "export-2.openapi.json"
+            raw_op = copy.deepcopy(sync_op)
+            raw_op["parameters"] = [{"name": "cookie", "in": "header", "description": "抓包残留头", "required": False, "example": "a=b", "schema": {"type": "string"}}]
+            raw_op["responses"]["401"] = {"description": "未认证"}
+            exp1.write_text(
+                lc.dump_openapi_json(lc.build_openapi_wrapper({}, "E1", "D1", "1.0", {"/openapi/push": {"post": raw_op}})),
+                encoding="utf-8",
+            )
+            exp2.write_text(
+                lc.dump_openapi_json(lc.build_openapi_wrapper({}, "E2", "D2", "1.0", {"/openapi/push": {"post": sync_op}})),
+                encoding="utf-8",
+            )
+            ing = run_tool("openapi_lifecycle.py", "ingest-check", "--inputs", str(exp1), str(exp2), "--json")
+            self.assertEqual(ing.returncode, 0, ing.stderr)
+            ing_json = json.loads(ing.stdout)
+            self.assertEqual(len(ing_json["duplicates"]), 1)
+            self.assertFalse(ing_json["duplicates"][0]["identical"])
+            self.assertEqual(len(ing_json["suspicious_headers"]), 1)
+            self.assertEqual(len(ing_json["non_200_operations"]), 1)
+            self.assertGreaterEqual(len(ing_json["outbound_candidates"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

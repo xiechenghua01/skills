@@ -16,11 +16,13 @@ from typing import Any
 
 from _openapi_common import (
     HTTP_METHODS,
+    SUPPORTED_BODY_MEDIA_TYPES,
     Issue,
     find_binary_field,
     has_chinese,
     load_document,
     run_cli,
+    schema_is_binary_download,
     schema_type_is,
 )
 
@@ -62,28 +64,63 @@ def walk(value: Any, location: str = "$"):
             yield from walk(child, f"{location}[{index}]")
 
 
-def check_binary_type(schema: Any, location: str) -> list[Issue]:
+def check_binary_type(schema: Any, location: str, op_key: tuple[str, str] | None = None) -> list[Issue]:
     if (
         isinstance(schema, dict)
         and schema.get("format") == "binary"
         and not schema_type_is(schema, "string")
     ):
-        return [Issue("MP-005", f"{location} 的 binary 字段 type 必须是 string")]
+        return [Issue("MP-005", f"{location} 的 binary 字段 type 必须是 string", op_key=op_key)]
     return []
 
 
-def validate_multipart_media(media: dict[str, Any], operation_location: str) -> list[Issue]:
+def normalize_field_name(name: Any) -> str:
+    return re.sub(r"[^a-z0-9]", "", str(name or "").strip().lower())
+
+
+def collect_auth_property_issues(
+    node: Any,
+    location: str,
+    op_key: tuple[str, str],
+    code: str,
+    severity: str,
+    message_tpl: str,
+) -> list[Issue]:
+    """在限定子树（requestBody 或 responses）内检查疑似鉴权/凭据字段名。"""
+    issues: list[Issue] = []
+    for loc, value in walk(node, location):
+        if isinstance(value, dict):
+            properties = value.get("properties")
+            if isinstance(properties, dict):
+                for property_name in properties:
+                    if normalize_field_name(property_name) in AUTH_FIELD_NAMES:
+                        issues.append(
+                            Issue(
+                                code,
+                                message_tpl.format(loc=f"{loc}.properties", name=property_name),
+                                severity=severity,
+                                op_key=op_key,
+                            )
+                        )
+    return issues
+
+
+def validate_multipart_media(
+    media: dict[str, Any],
+    operation_location: str,
+    op_key: tuple[str, str] | None = None,
+) -> list[Issue]:
     """multipart/form-data 请求体的结构检查。"""
     issues: list[Issue] = []
     media_location = f"{operation_location}.requestBody.content.multipart/form-data"
     schema = media.get("schema")
     if not isinstance(schema, dict):
-        return [Issue("MP-001", f"{operation_location}.requestBody 必须内联 multipart/form-data schema")]
+        return [Issue("MP-001", f"{operation_location}.requestBody 必须内联 multipart/form-data schema", op_key=op_key)]
     if not schema_type_is(schema, "object"):
-        return [Issue("MP-002", f"{media_location}.schema 必须是 object")]
+        return [Issue("MP-002", f"{media_location}.schema 必须是 object", op_key=op_key)]
     properties = schema.get("properties")
     if not isinstance(properties, dict) or not properties:
-        return [Issue("MP-003", f"{media_location}.schema.properties 不能为空")]
+        return [Issue("MP-003", f"{media_location}.schema.properties 不能为空", op_key=op_key)]
 
     required = schema.get("required")
     if isinstance(required, list):
@@ -93,25 +130,26 @@ def validate_multipart_media(media: dict[str, Any], operation_location: str) -> 
                 Issue(
                     "MP-004",
                     f"{media_location}.schema.required 包含未定义字段: {', '.join(str(n) for n in unknown)}",
+                    op_key=op_key,
                 )
             )
     if not find_binary_field(schema):
-        issues.append(Issue("MP-006", f"{media_location}.schema 必须至少声明一个 format: binary 文件字段"))
+        issues.append(Issue("MP-006", f"{media_location}.schema 必须至少声明一个 format: binary 文件字段", op_key=op_key))
 
     for name, child in properties.items():
         child_location = f"{media_location}.schema.properties.{name}"
         if not isinstance(child, dict):
-            issues.append(Issue("MP-007", f"{child_location} 必须是对象"))
+            issues.append(Issue("MP-007", f"{child_location} 必须是对象", op_key=op_key))
             continue
-        issues.extend(check_binary_type(child, child_location))
+        issues.extend(check_binary_type(child, child_location, op_key=op_key))
         if not has_chinese(child.get("description")):
-            issues.append(Issue("MP-008", f"{child_location} 缺少中文 description"))
+            issues.append(Issue("MP-008", f"{child_location} 缺少中文 description", op_key=op_key))
         example = child.get("example")
         if example is None or example == "" or example == [] or example == {}:
-            issues.append(Issue("MP-009", f"{child_location} 缺少非空 example"))
+            issues.append(Issue("MP-009", f"{child_location} 缺少非空 example", op_key=op_key))
 
     if not isinstance(media.get("example"), dict):
-        issues.append(Issue("MP-010", f"{media_location} 缺少媒体类型级 example"))
+        issues.append(Issue("MP-010", f"{media_location} 缺少媒体类型级 example", op_key=op_key))
     return issues
 
 
@@ -161,20 +199,6 @@ def validate(path: Path) -> list[Issue]:
             for key in sorted(FORBIDDEN_KEYS.intersection(value)):
                 issues.append(Issue("FORBID-001", f"{location} 禁止包含字段 {key}"))
 
-            if value.get("in") in {"header", "query", "cookie"}:
-                normalized = re.sub(r"[^a-z0-9]", "", str(value.get("name", "")).strip().lower())
-                if normalized in AUTH_FIELD_NAMES:
-                    issues.append(Issue("AUTH-001", f"{location} 禁止包含鉴权参数 {value.get('name')}"))
-
-            properties = value.get("properties")
-            if isinstance(properties, dict):
-                for property_name in properties:
-                    normalized = re.sub(r"[^a-z0-9]", "", str(property_name).strip().lower())
-                    if normalized in AUTH_FIELD_NAMES:
-                        issues.append(
-                            Issue("AUTH-002", f"{location}.properties 禁止包含鉴权字段 {property_name}")
-                        )
-
     paths = document.get("paths")
     if not isinstance(paths, dict) or not paths:
         issues.append(Issue("PATH-001", "paths 必须是非空对象"))
@@ -191,12 +215,13 @@ def validate(path: Path) -> list[Issue]:
 
         for method, operation in path_item.items():
             operation_location = f"paths.{route}.{method}"
+            op_key = (method.upper(), route)
             if method not in HTTP_METHODS:
-                issues.append(Issue("METHOD-001", f"{operation_location} 不是支持的 HTTP 操作"))
+                issues.append(Issue("METHOD-001", f"{operation_location} 不是支持的 HTTP 操作", op_key=op_key))
                 continue
             operation_count += 1
             if not isinstance(operation, dict):
-                issues.append(Issue("OP-000", f"{operation_location} 必须是对象"))
+                issues.append(Issue("OP-000", f"{operation_location} 必须是对象", op_key=op_key))
                 continue
 
             operation_keys = set(operation)
@@ -204,20 +229,20 @@ def validate(path: Path) -> list[Issue]:
             extra = operation_keys - OPERATION_KEYS
             if missing:
                 issues.append(
-                    Issue("OP-001", f"{operation_location} 缺少字段: {', '.join(sorted(missing))}")
+                    Issue("OP-001", f"{operation_location} 缺少字段: {', '.join(sorted(missing))}", op_key=op_key)
                 )
             if extra:
                 issues.append(
-                    Issue("OP-002", f"{operation_location} 存在不符合固定格式的字段: {', '.join(sorted(extra))}")
+                    Issue("OP-002", f"{operation_location} 存在不符合固定格式的字段: {', '.join(sorted(extra))}", op_key=op_key)
                 )
 
             if not isinstance(operation.get("summary"), str) or not operation["summary"].strip():
-                issues.append(Issue("OP-003", f"{operation_location}.summary 必须是非空字符串"))
+                issues.append(Issue("OP-003", f"{operation_location}.summary 必须是非空字符串", op_key=op_key))
             if not isinstance(operation.get("description"), str) or not operation["description"].strip():
-                issues.append(Issue("OP-004", f"{operation_location}.description 必须是非空字符串"))
+                issues.append(Issue("OP-004", f"{operation_location}.description 必须是非空字符串", op_key=op_key))
             deprecated = operation.get("deprecated")
             if not isinstance(deprecated, bool):
-                issues.append(Issue("OP-005", f"{operation_location}.deprecated 必须是布尔值 (true/false)"))
+                issues.append(Issue("OP-005", f"{operation_location}.deprecated 必须是布尔值 (true/false)", op_key=op_key))
             elif deprecated is True:
                 op_desc = operation.get("description") if isinstance(operation.get("description"), str) else ""
                 if not any(kw in op_desc.lower() for kw in ("废弃", "替代", "deprecated", "下线")):
@@ -225,25 +250,64 @@ def validate(path: Path) -> list[Issue]:
                         Issue(
                             "OP-008",
                             f"{operation_location} 已标记 deprecated: true，description 须说明废弃原因、生效版本或替代接口",
+                            op_key=op_key,
                         )
                     )
             if not isinstance(operation.get("tags"), list) or not operation["tags"]:
-                issues.append(Issue("OP-006", f"{operation_location}.tags 必须是非空数组"))
-            if not isinstance(operation.get("parameters"), list):
-                issues.append(Issue("OP-007", f"{operation_location}.parameters 必须是数组"))
+                issues.append(Issue("OP-006", f"{operation_location}.tags 必须是非空数组", op_key=op_key))
+            parameters = operation.get("parameters")
+            if not isinstance(parameters, list):
+                issues.append(Issue("OP-007", f"{operation_location}.parameters 必须是数组", op_key=op_key))
+            else:
+                for idx, param in enumerate(parameters):
+                    if isinstance(param, dict) and param.get("in") in {"header", "query", "cookie"}:
+                        if normalize_field_name(param.get("name")) in AUTH_FIELD_NAMES:
+                            issues.append(
+                                Issue(
+                                    "AUTH-001",
+                                    f"$.{operation_location}.parameters[{idx}] 禁止包含鉴权参数 {param.get('name')}",
+                                    op_key=op_key,
+                                )
+                            )
 
             responses = operation.get("responses")
             if not isinstance(responses, dict) or set(responses) != {"200"}:
-                issues.append(Issue("RESP-001", f"{operation_location}.responses 只能包含 200"))
+                issues.append(Issue("RESP-001", f"{operation_location}.responses 只能包含 200", op_key=op_key))
             else:
                 response = responses["200"]
                 content = response.get("content") if isinstance(response, dict) else None
                 media = content.get("application/json") if isinstance(content, dict) else None
-                if not isinstance(media, dict) or not ({"schema", "example"} & set(media)):
+                has_json = isinstance(media, dict) and bool({"schema", "example"} & set(media))
+                has_binary = isinstance(content, dict) and any(
+                    isinstance(mobj, dict) and schema_is_binary_download(mobj.get("schema"))
+                    for mobj in content.values()
+                )
+                if has_binary and not has_json:
+                    issues.append(
+                        Issue(
+                            "RESP-003",
+                            f"{operation_location}.responses.200 返回二进制下载流，请确认代码确实直接输出文件流而非 JSON 包装",
+                            severity="hint",
+                            op_key=op_key,
+                        )
+                    )
+                elif not has_json:
                     issues.append(
                         Issue(
                             "RESP-002",
                             f"{operation_location}.responses.200 必须内联 application/json schema 或 example",
+                            op_key=op_key,
+                        )
+                    )
+                if isinstance(response, dict):
+                    issues.extend(
+                        collect_auth_property_issues(
+                            response,
+                            f"$.{operation_location}.responses.200",
+                            op_key,
+                            "AUTH-003",
+                            "hint",
+                            "{loc} 包含类似鉴权凭据的响应字段 {name}，如属认证返回或配置实体字段请确认无脱敏隐患",
                         )
                     )
 
@@ -252,41 +316,74 @@ def validate(path: Path) -> list[Issue]:
                 continue
             content = request_body.get("content") if isinstance(request_body, dict) else None
             content = content if isinstance(content, dict) else {}
-            json_media = content.get("application/json")
-            multipart_media = content.get("multipart/form-data")
             if not isinstance(request_body, dict) or request_body.get("required") is not True:
-                issues.append(Issue("BODY-001", f"{operation_location}.requestBody.required 必须为 true"))
-            if json_media is not None and not isinstance(json_media, dict):
-                issues.append(
-                    Issue("BODY-002", f"{operation_location}.requestBody 必须内联 application/json schema")
+                issues.append(Issue("BODY-001", f"{operation_location}.requestBody.required 必须为 true", op_key=op_key))
+
+            issues.extend(
+                collect_auth_property_issues(
+                    request_body,
+                    f"$.{operation_location}.requestBody",
+                    op_key,
+                    "AUTH-002",
+                    "error",
+                    "{loc} 禁止包含鉴权字段 {name}",
                 )
-            if isinstance(json_media, dict):
-                if not isinstance(json_media.get("schema"), dict):
-                    issues.append(
-                        Issue("BODY-002", f"{operation_location}.requestBody 必须内联 application/json schema")
-                    )
-                if isinstance(multipart_media, dict):
-                    issues.append(
-                        Issue(
-                            "BODY-005",
-                            f"{operation_location} 同时声明了 application/json 与 multipart/form-data，"
-                            "请核对接口是否真实支持两种请求形态，只支持一种时按真实情况删除另一种",
-                            severity="hint",
-                        )
-                    )
-            elif isinstance(multipart_media, dict):
-                issues.extend(validate_multipart_media(multipart_media, operation_location))
-            elif multipart_media is not None:
+            )
+
+            present_supported = [m for m in SUPPORTED_BODY_MEDIA_TYPES if m in content]
+            if len(present_supported) > 1:
                 issues.append(
-                    Issue("BODY-003", f"{operation_location}.requestBody 必须内联 multipart/form-data schema")
+                    Issue(
+                        "BODY-005",
+                        f"{operation_location} 同时声明了 {' 与 '.join(present_supported)}，"
+                        "请核对接口是否真实支持多种请求形态，只支持一种时按真实情况删除多余形态",
+                        severity="hint",
+                        op_key=op_key,
+                    )
                 )
-            elif json_media is None and multipart_media is None:
+
+            if not present_supported:
                 issues.append(
                     Issue(
                         "BODY-004",
-                        f"{operation_location}.requestBody 必须内联 application/json 或 multipart/form-data schema",
+                        f"{operation_location}.requestBody 必须内联 application/json、multipart/form-data 或 application/x-www-form-urlencoded schema",
+                        op_key=op_key,
                     )
                 )
+                continue
+
+            for media_type in present_supported:
+                media_obj = content[media_type]
+                if media_type == "application/json":
+                    if not isinstance(media_obj, dict) or not isinstance(media_obj.get("schema"), dict):
+                        issues.append(
+                            Issue("BODY-002", f"{operation_location}.requestBody 必须内联 application/json schema", op_key=op_key)
+                        )
+                elif media_type == "multipart/form-data":
+                    if isinstance(media_obj, dict):
+                        issues.extend(validate_multipart_media(media_obj, operation_location, op_key=op_key))
+                    else:
+                        issues.append(
+                            Issue("BODY-003", f"{operation_location}.requestBody 必须内联 multipart/form-data schema", op_key=op_key)
+                        )
+                elif media_type == "application/x-www-form-urlencoded":
+                    if not isinstance(media_obj, dict) or not isinstance(media_obj.get("schema"), dict):
+                        issues.append(
+                            Issue(
+                                "BODY-007",
+                                f"{operation_location}.requestBody 必须内联 application/x-www-form-urlencoded schema",
+                                op_key=op_key,
+                            )
+                        )
+                    else:
+                        issues.append(
+                            Issue(
+                                "BODY-006",
+                                f"{operation_location} 使用 application/x-www-form-urlencoded 表单提交，请确认代码确实接收表单而非 JSON",
+                                severity="hint",
+                                op_key=op_key,
+                            )
+                        )
 
     if operation_count == 0:
         issues.append(Issue("OPS-001", "paths 中没有可用的 HTTP 操作"))

@@ -64,8 +64,8 @@
 
 **病征**：接口真实只接受 `multipart/form-data`，契约里却多声明了 `application/json` 镜像；调用方按镜像传参直接失败。
 **根因**：没先判定接口真实读取参数的方式，顺着脚本报错改契约。
-**防复发**：媒体类型按代码判定；脚本报缺少 JSON 时先分类——是契约写错，还是接口本来就不是 JSON 形态。后者保留真实形态并说明。
-**现在靠**：`MP-001` ~ `MP-010`（multipart 结构完整性）、`BODY-003`（媒体类型既非 JSON 也非 multipart）。
+**防复发**：媒体类型按代码判定；脚本报缺少媒体类型时先分类——是契约写错，还是接口确属 OAuth2 表单（`application/x-www-form-urlencoded`）或异构形态；表单已由脚本原生校验（发 `BODY-006` 提醒核对），同时声明多种形态时脚本会逐一检查所有已声明形态（`BODY-005`/`REQ-021`）。
+**现在靠**：`MP-001` ~ `MP-010`（multipart 结构完整性）、`BODY-002`/`BODY-003`/`BODY-004`/`BODY-007`（合法内联媒体类型校验）、双媒体并行检查。
 
 ---
 
@@ -116,10 +116,19 @@
 
 ## 13. 业务目录被大版本标签顶替或日常补漏乱加版本 tag
 
-**病征**：把 `v1.6.3.2` 写到 `tags[0]` 导致 Apifox 目录下多出一整棵以版本号命名的树；或平时改一个 typo 也往接口塞版本号，导致大版本范围失真。
+**病征**：把 `v1.6.3.2` 写到 `tags[0]` 导致 Apifox 目录下多出一整棵以版本号命名的树；或平时改一个 typo 也往接口塞版本号，导致大版本范围失真；或者初期把未来版本 tag 错打在已发布基线上却手工全局替换把目录也改乱。
 **根因**：未区分 Apifox 目录位置（`tags[0]`）、大版本筛选标签（`tags[1..n]`）与日常修补记录（Git commit）。
-**防复发**：业务分组永远占 `tags[0]`；**仅正式大版本**才追加版本 tag 并写入 `manifest.json`，日常查缺补漏只改定义并在 `git commit` 写清原因。
-**现在靠**：`upsert-op` / `deprecate-op` 的 `--batch` 可选开关与 `primary_business_tag` 提取规则。
+**防复发**：业务分组永远占 `tags[0]`；**仅正式大版本**才追加版本 tag 并写入 `manifest.json`；发现历史错打版本 tag 时统一用 `retag-batch` 守恒纠偏。
+**现在靠**：`upsert-op` / `deprecate-op` 的 `--batch` 可选开关、`retag-batch` 与 `primary_business_tag` 提取规则。
+
+---
+
+## 14. 出站调用混入契约、以及滥用 `--skip-validate` 掩盖真实错误
+
+**病征**：导入多份历史 Apifox JSON 时把系统主动调第三方网关的客户端代码混进服务端 API；或者某几个配置/回调接口因带了 `app_id`/`signature` 触发 `AUTH-001`/`AUTH-002`，直接加 `--skip-validate` 绕过校验结果把缺字段说明、重复键也放过去了。
+**根因**：入仓前缺乏结构化体检，且缺少“精确到具体接口和规则码的受控豁免机制”。
+**防复发**：入仓前先跑 `ingest-check` 剔除出站调用与抓包头；真正属于业务实体或三方回调协议的 `AUTH-*` / `RESP-002` 等特例，在 `project.json` 的 `validation_exceptions` 按 `(method, path, codes, reason)` 显式登记，禁止全关校验。
+**现在靠**：`ingest-check`、`validate-project`、`validation_exceptions` 精确降级机制（且 `JSON-002`/`DUP-001`/`FORBID-001` 永不可豁免）。
 
 ---
 

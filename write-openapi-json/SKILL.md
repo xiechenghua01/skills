@@ -4,7 +4,7 @@ display_name_zh: 编写接口契约
 display_name_en: Write OpenAPI JSON
 description: "按指定范围从真实代码生成、修订、审阅与治理可导入 Apifox 的 OpenAPI 3.1 JSON：全内联不写 $ref、只写 200 响应并提取校验异常与前置依赖；支持单接口原子读写、96 KiB 语义拆分守恒、大版本累积 tags、deprecated 软废弃、Git 跨文件语义 Diff、单份批次导出与外部对接包生成。编写或校准 OpenAPI、拆大文件、做版本变更对比或导出 Apifox/对接包时使用。"
 description_en: "Generate, revise, review, and govern Apifox-importable OpenAPI 3.1 JSON from real code: inline schemas with no $ref, 200 responses only, Chinese field descriptions and examples, plus validation error and prerequisite notes. Supports atomic single-operation edits, semantic module splitting, cumulative release tags, soft deprecation, cross-file Git semantic diffs, merged batch exports, partner integration bundles, and derived project catalogs."
-version: v20261128
+version: v20261129
 ---
 
 # 编写接口契约
@@ -18,7 +18,7 @@ version: v20261128
 | 新建契约文件、补一批接口、按代码整理接口文档 | 生成 | [generate.md](generate.md) |
 | 改已有契约字段/说明/schema/路径、查缺补漏、标废弃、拆分迁移 | 编辑 | [edit.md](edit.md) |
 | 只审阅、先出问题清单、别动文件 | 编辑 · 诊断 | [edit.md](edit.md) |
-| 存量接管、大版本打包、跨版本语义对比、外部对接导出、入口目录生成 | 生命周期治理 | [references/repo-layout.md](references/repo-layout.md) + `scripts/openapi_lifecycle.py` |
+| 存量接管、大版本打包、跨版本语义对比、外部对接导出、入口目录生成 | 生命周期治理 | [references/repo-layout.md](references/repo-layout.md) + `scripts/openapi_lifecycle.py`（含 `init-project` / `ingest-check` / `validate-project` / `retag-batch` / `release-batch` / `remove-op`） |
 | 判断不出 | 先问一句：新建，还是在已有契约上修订/发版 | — |
 
 ## 硬约束
@@ -27,23 +27,23 @@ version: v20261128
 
 1. **全内联与单 `200` 响应**：只写 `200` 响应；不写 `components`、`$ref`、`security`、鉴权头；字段全部内联，不抽公共模型。
 2. **字段可用性 + 测试视角**：每个字段有中文 `description` 与单值 `example`（枚举写全）；`operation.description` 按固定 Markdown 小节（`### 业务说明` / `### 前置依赖` / `### 参数校验与异常分支`）写清前置依赖、校验失败与关键业务异常。
-3. **示例与媒体类型真实性**：完整请求示例在媒体类型级 `example`；媒体类型按代码真实读取方式判定，不补 JSON 镜像。
+3. **示例与媒体类型真实性**：完整请求示例在媒体类型级 `example`；媒体类型（`application/json`、`multipart/form-data`、`application/x-www-form-urlencoded`）按代码真实读取方式判定，不补 JSON 镜像；不混入服务端调外部系统的出站 HTTP 请求。
 4. **单接口原子读写优先**：面对已有大文件（或维护源模块）时，优先用 `scripts/openapi_lifecycle.py` 的 `index` → `extract-op` → `upsert-op` / `deprecate-op` 做小窗口原子编辑，不直接裸手改写几百 KiB 全文。
-5. **内外结构与版本标签纪律**：`tags[0]` 永远保留为 Apifox 业务目录；**只有确定开发的大版本**才在 `tags[1..n]` 保留旧标签并追加新版本 tag，日常查缺补漏不加版本 tag（仅写清 commit）。
-6. **废弃先标 `deprecated: true`**：不直接静默物理删除已发布接口；须标 `"deprecated": true` 并补充 `### 废弃说明`，经人工确认老客户端下线后再物理移除。
+5. **内外结构与版本标签纪律**：`tags[0]` 永远保留为 Apifox 业务目录；**只有确定开发的大版本**才在 `tags[1..n]` 保留旧标签并追加新版本 tag，日常查缺补漏不加版本 tag（仅写清 commit）；历史误打标签使用 `retag-batch` 守恒纠偏。
+6. **废弃先标 `deprecated: true`**：不直接静默物理删除已发布接口；须先 `deprecate-op` 并补充 `### 废弃说明`，经人工确认老客户端下线后再用 `remove-op` 移除并记入清单。
 
 ## 门禁摘要
 
 | 链 | 进下一步之前必须有 |
 |---|---|
-| 生成 | 范围清单已锁定 → 按项目技术栈追到响应构造与异常分支 → 建字段清单并写完对账 → 三脚本全过 |
-| 编辑 / 治理 | 改前基线已记录（含 `audit`/`index`）→ 原子写回或只改命中范围 → `compare-issues` 无净新增错误 → 迁移/拆分 100% 守恒 |
-| 交付 | Apifox 导单份合并包（导入选模块**根目录**且禁开清理删除）；外部导出裁剪 JSON + 随包 `INTEGRATION.md`；派生 `README.md` 与语义变更单 |
+| 生成 | 范围清单已锁定（含剔除出站调用）→ 按项目技术栈追到响应构造与异常分支 → 建字段清单并写完对账 → 三脚本（或 `validate-project`）无未豁免错误 |
+| 编辑 / 治理 | 改前基线已记录（`audit`/`index`，接管前跑 `ingest-check`）→ 原子写回或只改命中范围 → `compare-issues` 无净新增错误 → 拆分/纠偏 100% 守恒 |
+| 交付 | 正式发版跑 `release-batch` 转 `released`；Apifox 导单份合并包（选模块**根目录**且禁开清理删除）；外部导出裁剪 JSON + `INTEGRATION.md`；派生项目与总索引 `README.md` 与语义变更单 |
 
 ## 不可退让的红线
 
 1. **不确定就问**：代码与需求冲突、动态字段无法确认时，指出差异并询问，不猜字段、不猜状态。
-2. **校验不过不许改契约迎合脚本**：先分清是契约写错，还是接口本来就不是脚本假定的形态。
+2. **校验不过不许改契约迎合脚本，也不许滥用 `--skip-validate`**：先分清是契约写错，还是接口属合理特例（如业务实体 `app_id`/`app_key`、三方回调签名）；确认属合法特例则在 `project.json` 的 `validation_exceptions` 逐条登记规则码与原因，禁止盲目全关校验。
 3. **契约仓单向真相源与 Git 红线**：不在 Apifox 网页端反向手改字段定义；未获明确指令不自动 `commit`/`push`/建仓；严禁将业务契约存入公开技能仓库。
 4. **没实际导入过 Apifox，就不说「导入成功」**。
 

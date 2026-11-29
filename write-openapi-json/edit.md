@@ -16,9 +16,9 @@
 |---|---|---|---|
 | 审阅、查缺、看看契约有什么问题 | 诊断 | **不动** | 不动 |
 | 平时查缺补漏（补字段、改类型、改说明、补异常分支） | 修订（补漏） | 动 | **不加版本 tag、不改 `info.version`**，写清 Git commit |
-| 正式大版本更新/标废弃 | 修订（大版本） | 动 | 保留旧标签并在 `tags[0]` 后追加本大版本 tag，更新 `info.version` 与清单 |
-| 挪文件、合并、超限拆分、存量接管 | 迁移 / 接管 | 动 | 原样继承已有 `tags`，不凭旧目录名补造历史标签 |
-| 生成联调对比单 / 批次合并包 / 外部对接包 | 对比与交付 | 仅写 `exports/` 或报告 | 维护源不变；导出的合并包不回写成第二维护源 |
+| 正式大版本更新/标废弃/确认下线 | 修订（大版本） | 动 | 保留旧标签并在 `tags[0]` 后追加本大版本 tag，更新 `info.version` 与清单；确认老客户端下线用 `remove-op` |
+| 挪文件、合并、超限拆分、存量接管、版本 tag 纠偏 | 迁移 / 接管 | 动 | 原样继承已有 `tags`；仅当历史版本标签确实错打时用 `retag-batch` 守恒替换 |
+| 生成联调对比单 / 批次合并包 / 外部对接包 / 正式发版收口 | 对比与交付 | 仅写 `exports/`、报告或清单定版 | 维护源不变；发版收口跑 `release-batch`；导出合并包不回写成第二维护源 |
 | 判断不出 | 先问一句 | — | — |
 
 诊断常常是修订的前半段：先出清单，用户确认要改哪些，再进修订。**未经确认不要在诊断后自动开改。**
@@ -30,8 +30,14 @@
 **门禁。** 改之前先用索引定位并留存基线（避免把几十到几百 KiB 整文件全塞进上下文）：
 
 ```bash
-# 1. 独立契约仓先盘点与取轻量索引（不含 schema）
+# 0. 若是新契约仓或待接管零散导出，先初始化并做入仓前预检
+python3 <skill 目录>/scripts/openapi_lifecycle.py init-project \
+  --repo-root <契约仓根目录> --project-id <project_id> --display-name "<项目中文名>"
+python3 <skill 目录>/scripts/openapi_lifecycle.py ingest-check --inputs export1.json export2.json ...
+
+# 1. 独立契约仓先盘点、跑项目级校验与取轻量索引（不含 schema）
 python3 <skill 目录>/scripts/openapi_lifecycle.py audit --project-dir <项目目录>
+python3 <skill 目录>/scripts/openapi_lifecycle.py validate-project --project-dir <项目目录>
 python3 <skill 目录>/scripts/openapi_lifecycle.py index --project-dir <项目目录>
 
 # 2. 对目标文件留存改前结构化基线（供事后净增错误对比）
@@ -79,11 +85,17 @@ python3 <skill 目录>/scripts/openapi_lifecycle.py extract-op \
 python3 <skill 目录>/scripts/openapi_lifecycle.py upsert-op \
   --project-dir <项目目录> --op-file op.json [--batch v1.6.3.2 --base-tag <tag>]
 
-# 3. 废弃接口（先标 deprecated: true，经人工确认老客户端下线后再物理删除）
+# 3. 废弃与安全下线（先标 deprecated: true，经人工确认老客户端下线后再用 remove-op 移除）
 python3 <skill 目录>/scripts/openapi_lifecycle.py deprecate-op \
   --project-dir <项目目录> --method GET --path /legacy/api \
   --batch v1.6.3.2 --reason "已由新版 xxx 接口替代"
+
+python3 <skill 目录>/scripts/openapi_lifecycle.py remove-op \
+  --project-dir <项目目录> --method GET --path /legacy/api \
+  --batch v1.6.3.2 --reason "老客户端已全部下线确认移除"
 ```
+
+> 若接口属合理契约例外（如实体管理传 `app_id`/`app_key`、三方回调签名），在 `project.json` 的 `validation_exceptions` 登记白名单即可被 `upsert-op` / `validate-project` / `export-batch` 精确识别，不要用 `--skip-validate` 关闭全量校验。
 
 手改或原子修订都必须遵守：
 
@@ -105,8 +117,8 @@ python3 <skill 目录>/scripts/openapi_lifecycle.py deprecate-op \
 |---|---|
 | 迁移（A → B） | 写入 B、从 A 删除；检查 A、B 无重复路径；两文件的 `info.description` 和文件名同步更新 |
 | 合并（A + B → C） | C 保留全部路径；A、B 删除；C 的文件名覆盖合并后的全部业务范围 |
-| 语义拆分（超限自动/手动） | 可调用 `openapi_lifecycle.py split --project-dir <项目目录> --max-bytes 98304`；按 `tags[0]` 与路径语义切分（禁 `part1/part2`、禁抽 `$ref`），单接口自身超限作可解释例外不删字段 |
-| 存量接管（两阶段） | **① 结构接管**：归并到唯一维护源、消除跨文件重复路径并拆分；**② 事实校准**：再逐模块对照代码补全字段（不混为一谈） |
+| 语义拆分（超限自动/手动） | 运行 `openapi_lifecycle.py split --project-dir <项目目录> --max-bytes 98304`；若存在 `audit` 报告的 `[SINGLE-OP-EXCEED]` 超大单接口，优先在不删真实字段的前提下收敛冗余示例与重复套话；仍超限作可解释例外不删字段 |
+| 存量接管（两阶段） | **① 结构接管**：先跑 `ingest-check` 排查跨导出重复、抓包头（`cookie` 等）、非 `200` 响应与疑似出站外调 → 归并到唯一维护源并拆分；**② 事实校准**：再逐模块对照多分支真实代码补全字段（区分已发布基线与在研需求分支，必要时用 `retag-batch` 纠正误标版本号） |
 
 **守恒校验（门禁）**：迁移/拆分前后「方法 + 原始路径」集合与完整操作内容 100% 守恒，并通过 `validate_openapi.py` 跨文件重复检查（`DUP-001`）。
 
@@ -114,18 +126,19 @@ python3 <skill 目录>/scripts/openapi_lifecycle.py deprecate-op \
 
 ## Step 6 复检、语义对比与多角色导出交付
 
-1. **三脚本复检 + 净增对比**：重跑三项校验并用 `compare-issues` 核对无净新增错误；确认无 `components`、`$ref`、`security`、非 `200` 响应、重复 JSON 键（`JSON-002`）。
+1. **全量复检 + 净增对比**：重跑 `validate-project --project-dir <项目目录>` 与三脚本，并用 `compare-issues` 核对无净新增错误；确认无 `components`、`$ref`、`security`、非 `200` 响应、重复 JSON 键（`JSON-002`）。
 2. **跨版本语义对比（前端联调 / 历史回顾）**：
    ```bash
    python3 <skill 目录>/scripts/openapi_lifecycle.py semantic-diff \
      --repo-root <契约仓根目录> --modules-rel projects/<project_id>/modules \
      --base <base_tag或指定历史tag> --target <WORKTREE或目标tag>
    ```
-   即使中间经历了文件拆分或模块搬迁，也能准确产出字段级增删改、新标废弃及存量待清理废弃提醒。
-3. **生成交付物**：
+   即使中间经历了文件拆分或模块搬迁，也能准确产出字段与标签级增删改（区分 `[仅标签/说明]` 与实体字段变更）、新标废弃及存量待清理废弃提醒。
+3. **生成交付物与发版收口**：
    - 内部 Apifox 单份合并交付：`export-batch --project-dir <项目目录> --batch <版本号>`（导入时提醒在 Apifox 选**模块根目录**且禁开删除清理）；
    - 外部对接裁剪包：`export-partner --project-dir <项目目录> --partner-name <名称> --prefix <前缀>`（产出裁剪 JSON + `INTEGRATION.md`）；
-   - 刷新人类可读入口目录：`gen-readme --project-dir <项目目录>`。
+   - 刷新入口目录：`gen-readme --project-dir <项目目录> --repo-root <契约仓根目录>`；
+   - 正式发版合入基线时：`release-batch --project-dir <项目目录> --batch <版本号>`（自动校验并把清单从 `draft` 转为 `released`、推进 `project.json`，打印建议的手动 Git 命令）。
 4. **交付说明固定要素**：改动范围与版本标签处理（大版本 vs commit 补漏）、`compare-issues` 结果、拆分守恒或导出摘要、仍待确认的缺口（不自动执行 `git commit`/`push`）。
 
 ---

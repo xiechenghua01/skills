@@ -27,7 +27,7 @@
 
 写入前和写入后各打印一次路径清单，文件数、路径数、方法与清单逐项对齐。**结构校验通过不代表范围正确**——写进了错误的文件，属于失败。
 
-范围里有互不相关的业务域或边界不清时，先问是否拆文件。
+范围里有互不相关的业务域、**混入系统向第三方发起的出站 HTTP 客户端调用**，或边界不清时，先核对路由定义并询问是否剔除或拆文件。
 
 ---
 
@@ -82,12 +82,14 @@
 **门禁。** 三条命令，全部通过才算交付：
 
 ```bash
-python3 <skill 目录>/scripts/validate_openapi.py <文件>
-python3 <skill 目录>/scripts/validate_openapi_request_contract.py <文件>   # 有 JSON body 或 multipart 时
-python3 <skill 目录>/scripts/validate_openapi_response_contract.py <文件>
+python3 <skill 目录>/scripts/validate_openapi.py [--project-dir <项目目录>] <文件>
+python3 <skill 目录>/scripts/validate_openapi_request_contract.py [--project-dir <项目目录>] <文件>   # 有 JSON body / multipart / 表单时
+python3 <skill 目录>/scripts/validate_openapi_response_contract.py [--project-dir <项目目录>] <文件>
+# 独立契约仓中也可一键全量校验：
+python3 <skill 目录>/scripts/openapi_lifecycle.py validate-project --project-dir <项目目录>
 ```
 
-- 每条问题都带规则码（如 `RES-005`），修复时按码定位，不要靠复述文案。
+- 每条问题都带规则码（如 `RES-005`），修复时按码定位，不要靠复述文案；多文件在独立契约仓内会自动查找上级 `project.json` 的 `validation_exceptions`（也可用 `--no-exceptions` 强制严格核验）。
 - 同一业务域有多份契约时，`validate_openapi.py` 可一次传多个文件，它会额外比对**跨文件重复路径**（`DUP-001`）。
 - 加 `--json` 输出结构化结果，便于机械对比修复前后的差异。
 
@@ -98,8 +100,8 @@ python3 <skill 目录>/scripts/validate_openapi_response_contract.py <文件>
 | 情况 | 处理 |
 |---|---|
 | 契约确实写漏或写错 | 按提示补齐，重跑 |
-| 接口本来不是脚本假定的形态（纯 multipart、表单、纯二进制） | 保留与代码一致的真实契约，在交付说明里写清未通过项、原因与结论 |
-| 脚本提示同一操作声明了两种媒体类型 | 回代码确认是否真的两种都支持；只支持一种就删掉另一种 |
+| 接口确属合理特例（如业务配置入参包含 `app_id`/`app_key`、三方回调签名头、二进制流下载） | 保留与代码一致的真实契约；在项目 `project.json` 的 `validation_exceptions` 按 `(method, path, codes, reason)` 显式登记豁免并在交付说明写清原因 |
+| 脚本发 `hint`（如 `BODY-005`/`BODY-006` 多媒体/表单、`AUTH-003` 响应凭据字段、`RESP-003` 二进制响应） | 回代码确认真实形态属实即可放行，不把只支持一种形态的接口强行凑成两种 |
 
 **不许为了让脚本通过而改契约。** 补一个接口并不接受的 `application/json` 镜像，调用方按镜像传参会直接失败——这正是过去踩过的坑之一。
 
