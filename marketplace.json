@@ -16,7 +16,7 @@
     {
       "name": "write-openapi-json",
       "source": "./write-openapi-json",
-      "version": "0.1.7",
+      "version": "0.1.8",
       "displayName": "Write OpenAPI JSON",
       "displayName_i18n": {
         "en": "Write OpenAPI JSON",

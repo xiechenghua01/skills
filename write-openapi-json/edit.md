@@ -79,9 +79,11 @@ python3 <skill 目录>/scripts/validate_openapi_response_contract.py --json <文
 python3 <skill 目录>/scripts/openapi_lifecycle.py extract-op \
   --project-dir <项目目录> --method GET --path /airspace/index --out op.json
 
-# 2. 修订 op.json 后原子写回：
+# 2. 修订 op.json 后原子写回（默认自动锁定原文件与原有主目录标签 tags[0]，仅并集追加版本 tag）：
 #    - 日常查缺补漏：不传 --batch（不加版本 tag、不改 info.version）
-#    - 正式大版本（如 v1.6.3.2）：传 --batch v1.6.3.2 --base-tag <project>/v1.6.4.1
+#    - 正式大版本（如 v1.6.3.2）：传 --batch v1.6.3.2 --base-tag <project>/v1.6.3.1
+#    - 即使传入了其他需求目录的 tags[0]，默认也会保留原归属并忽略冲突目录标签（显式 --retag-primary 才改主目录）
+#    - 新增操作写入跨目录的已有控制器前缀会被 [CTRL-001] 拦截（除非登记例外或 --allow-split-controller）
 python3 <skill 目录>/scripts/openapi_lifecycle.py upsert-op \
   --project-dir <项目目录> --op-file op.json [--batch v1.6.3.2 --base-tag <tag>]
 
@@ -118,7 +120,7 @@ python3 <skill 目录>/scripts/openapi_lifecycle.py remove-op \
 | 迁移（A → B） | 写入 B、从 A 删除；检查 A、B 无重复路径；两文件的 `info.description` 和文件名同步更新 |
 | 合并（A + B → C） | C 保留全部路径；A、B 删除；C 的文件名覆盖合并后的全部业务范围 |
 | 语义拆分（超限自动/手动） | 运行 `openapi_lifecycle.py split --project-dir <项目目录> --max-bytes 98304`；若存在 `audit` 报告的 `[SINGLE-OP-EXCEED]` 超大单接口，优先在不删真实字段的前提下收敛冗余示例与重复套话；仍超限作可解释例外不删字段 |
-| 存量接管（两阶段） | **① 结构接管**：先跑 `ingest-check` 排查跨导出重复、抓包头（`cookie` 等）、非 `200` 响应与疑似出站外调 → 归并到唯一维护源并拆分；**② 事实校准**：再逐模块对照多分支真实代码补全字段（区分已发布基线与在研需求分支，必要时用 `retag-batch` 纠正误标版本号） |
+| 存量接管（两阶段） | **① 结构接管**：先跑 `ingest-check [--project-dir <项目目录>]` 排查跨导出/跨已有契约的重叠接口、`tags[0]` 主目录冲突、同控制器跨顶层分组分裂、抓包头（`cookie` 等）、非 `200` 响应与疑似出站外调 → 按“原控制器与原 `tags[0]` 优先 + 并集保留版本 tags”归并到唯一维护源并按 96 KiB 拆分；**② 事实校准**：再逐模块对照多分支真实代码补全字段（区分已发布基线与在研需求分支，必要时用 `retag-batch` 纠正误标版本号） |
 
 **守恒校验（门禁）**：迁移/拆分前后「方法 + 原始路径」集合与完整操作内容 100% 守恒，并通过 `validate_openapi.py` 跨文件重复检查（`DUP-001`）。
 

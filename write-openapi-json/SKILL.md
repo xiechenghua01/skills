@@ -4,7 +4,7 @@ display_name_zh: 编写接口契约
 display_name_en: Write OpenAPI JSON
 description: "按指定范围从真实代码生成、修订、审阅与治理可导入 Apifox 的 OpenAPI 3.1 JSON：全内联不写 $ref、只写 200 响应并提取校验异常与前置依赖；支持单接口原子读写、96 KiB 语义拆分守恒、大版本累积 tags、deprecated 软废弃、Git 跨文件语义 Diff、单份批次导出与外部对接包生成。编写或校准 OpenAPI、拆大文件、做版本变更对比或导出 Apifox/对接包时使用。"
 description_en: "Generate, revise, review, and govern Apifox-importable OpenAPI 3.1 JSON from real code: inline schemas with no $ref, 200 responses only, Chinese field descriptions and examples, plus validation error and prerequisite notes. Supports atomic single-operation edits, semantic module splitting, cumulative release tags, soft deprecation, cross-file Git semantic diffs, merged batch exports, partner integration bundles, and derived project catalogs."
-version: v20261129
+version: v20261130
 ---
 
 # 编写接口契约
@@ -29,15 +29,15 @@ version: v20261129
 2. **字段可用性 + 测试视角**：每个字段有中文 `description` 与单值 `example`（枚举写全）；`operation.description` 按固定 Markdown 小节（`### 业务说明` / `### 前置依赖` / `### 参数校验与异常分支`）写清前置依赖、校验失败与关键业务异常。
 3. **示例与媒体类型真实性**：完整请求示例在媒体类型级 `example`；媒体类型（`application/json`、`multipart/form-data`、`application/x-www-form-urlencoded`）按代码真实读取方式判定，不补 JSON 镜像；不混入服务端调外部系统的出站 HTTP 请求。
 4. **单接口原子读写优先**：面对已有大文件（或维护源模块）时，优先用 `scripts/openapi_lifecycle.py` 的 `index` → `extract-op` → `upsert-op` / `deprecate-op` 做小窗口原子编辑，不直接裸手改写几百 KiB 全文。
-5. **内外结构与版本标签纪律**：`tags[0]` 永远保留为 Apifox 业务目录；**只有确定开发的大版本**才在 `tags[1..n]` 保留旧标签并追加新版本 tag，日常查缺补漏不加版本 tag（仅写清 commit）；历史误打标签使用 `retag-batch` 守恒纠偏。
+5. **稳定控制器归属与版本标签纪律**：物理模块目录与 `tags[0]` 永远对齐**稳定控制器/业务资源域**（同控制器可按子能力细分文件与二级 `tags[0]`），**严禁以需求名或版本批次名建顶层模块目录或覆盖老接口 `tags[0]`**（`validate-project`/`audit` 触发 `[CTRL-001]` 硬拦截）；大版本仅在 `tags` 末尾追加版本 tag，日常查缺补漏不加版本 tag（仅写清 commit）；历史误打标签使用 `retag-batch` 守恒纠偏。
 6. **废弃先标 `deprecated: true`**：不直接静默物理删除已发布接口；须先 `deprecate-op` 并补充 `### 废弃说明`，经人工确认老客户端下线后再用 `remove-op` 移除并记入清单。
 
 ## 门禁摘要
 
 | 链 | 进下一步之前必须有 |
 |---|---|
-| 生成 | 范围清单已锁定（含剔除出站调用）→ 按项目技术栈追到响应构造与异常分支 → 建字段清单并写完对账 → 三脚本（或 `validate-project`）无未豁免错误 |
-| 编辑 / 治理 | 改前基线已记录（`audit`/`index`，接管前跑 `ingest-check`）→ 原子写回或只改命中范围 → `compare-issues` 无净新增错误 → 拆分/纠偏 100% 守恒 |
+| 生成 | 范围清单已锁定（先查全局 `index` 防重复/防跨目录拆控制器 + 剔除出站调用）→ 按项目技术栈追到响应构造与异常分支 → 建字段清单并写完对账 → 三脚本（或 `validate-project`）无未豁免错误 |
+| 编辑 / 治理 | 改前基线已记录（`audit`/`index`，接管前跑 `ingest-check`）→ 原子写回（默认锁定原文件与 `tags[0]`）或只改命中范围 → `compare-issues` 无净新增错误、无 `[CTRL-001]` 分裂 → 拆分/纠偏 100% 守恒 |
 | 交付 | 正式发版跑 `release-batch` 转 `released`；Apifox 导单份增量包（`export-batch`）或整项目全量合并包（`export-full`，选模块**根目录**）；外部导出裁剪 JSON + `INTEGRATION.md`；派生项目与总索引 `README.md` 与语义变更单 |
 
 ## 不可退让的红线

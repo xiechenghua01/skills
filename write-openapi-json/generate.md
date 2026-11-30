@@ -52,9 +52,12 @@
 
 规则见 [references/format-guide.md](references/format-guide.md)《文件命名》与 [references/repo-layout.md](references/repo-layout.md)：
 
-- **独立契约仓项目**：按 `projects/<project_id>/modules/<业务域>/<semantic>.openapi.json` 稳定归属；不按开发批次建永久维护目录。若文件已较大或需要插入已有模块，优先用 `scripts/openapi_lifecycle.py upsert-op` 原子写入并在超限时自动按业务语义拆分。
+- **独立契约仓项目**：**先跑 `openapi_lifecycle.py index --project-dir <项目目录>` 检查两件事**：
+  1. 目标 `(METHOD, path)` **若已存在**：直接转 [edit.md](edit.md) 走 `extract-op` → `upsert-op` 原位更新并追加版本 tag，**严禁在别的需求目录下新建重复接口或覆盖原 `tags[0]`**；
+  2. 目标路径的一级控制器前缀（如 `/user`、`/flightPlan`）**若已有归属目录**：必须写进该控制器所属 `modules/<domain>/` 目录（可按子功能拆分文件及使用二级 `tags[0]`，如 `用户模块/飞行资质审核`），**禁止以版本需求名（如 `regulatory-review`、`node-control`）另建目录拆散控制器**（会触发 `[CTRL-001]` 错误）。
+  确属全新独立控制器时，才按 `projects/<project_id>/modules/<稳定业务域>/<semantic>.openapi.json` 新建目录；需要插入已有模块优先用 `upsert-op` 原子写入。
 - **独立单文件任务**：用户未指定目录时，仓库有 `doc/` 就写 `doc/`，否则写当前文档目录；文件名必须覆盖全部范围，不把带点版本号、日期或 `new`/`final` 写进文件名。
-- **标签位置**：Apifox 业务目录放在 `tags[0]`；仅当用户指定本次为正式开发大版本（如 `--batch v1.6.3.2`）时才把版本 tag 追加在 `tags[0]` 之后。
+- **标签位置**：Apifox 业务目录固定占 `tags[0]`；仅当用户指定本次为正式开发大版本（如 `--batch v1.6.3.2`）时才把版本 tag 追加在 `tags` 末尾。
 
 ---
 

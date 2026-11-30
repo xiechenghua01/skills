@@ -28,6 +28,7 @@ SUPPORTED_BODY_MEDIA_TYPES = (
 # 结构/解析红线不允许通过白名单静默屏蔽
 NON_WAIVABLE_CODES = {"FILE-001", "FILE-002", "JSON-001", "JSON-002", "ROOT-001", "DUP-001", "FORBID-001"}
 VERSION_TAG_RE = re.compile(r"^v\d+(?:\.\d+)+$")
+LEADING_API_SEG_RE = re.compile(r"^(?:api|v\d+)$", re.IGNORECASE)
 TOP_LEVEL_ORDER = ("openapi", "info", "tags", "paths", "webhooks", "servers")
 
 
@@ -69,6 +70,133 @@ def primary_business_tag(operation: dict[str, Any]) -> str:
         if isinstance(tag, str) and tag.strip() and not is_version_tag(tag):
             return tag.strip()
     return str(tags[0]).strip() if tags else "default"
+
+
+def route_controller_prefix(route: str) -> str:
+    """提取路径的一级控制器/资源前缀（跳过开头的 api / vN 版本段），保留原始大小写。"""
+    segs = [s for s in route.strip().split("/") if s]
+    while len(segs) > 1 and LEADING_API_SEG_RE.fullmatch(segs[0]):
+        segs = segs[1:]
+    if not segs:
+        return "/"
+    return f"/{segs[0]}"
+
+
+def module_top_domain(modules_dir: Path, contract_path: Path) -> str:
+    """返回契约文件在 modules/ 下的顶级模块目录；平铺文件退回为去后缀文件名。"""
+    rel = contract_path.resolve().relative_to(modules_dir.resolve())
+    if len(rel.parts) >= 2:
+        return rel.parts[0]
+    name = rel.name
+    return name[:-13] if name.endswith(".openapi.json") else rel.stem
+
+
+def merge_operation_tags(
+    existing_op: dict[str, Any],
+    incoming_op: dict[str, Any],
+    batch_tag: str | None = None,
+    retag_primary: bool = False,
+) -> tuple[list[str], str | None]:
+    """修订已有接口时锁定原业务目录 tags[0] 并并集保留所有历史与新增版本标签。
+
+    返回 (合并后的 tags 列表, 被拦截忽略的冲突主目录标签或 None)。
+    """
+    existing_tags = [t.strip() for t in (existing_op.get("tags") or []) if isinstance(t, str) and t.strip()]
+    incoming_tags = [t.strip() for t in (incoming_op.get("tags") or []) if isinstance(t, str) and t.strip()]
+
+    existing_non_ver = [t for t in existing_tags if not is_version_tag(t)]
+    incoming_non_ver = [t for t in incoming_tags if not is_version_tag(t)]
+    existing_primary = existing_non_ver[0] if existing_non_ver else (existing_tags[0] if existing_tags else "default")
+    incoming_primary = incoming_non_ver[0] if incoming_non_ver else ""
+
+    ignored_primary: str | None = None
+    if retag_primary and incoming_primary:
+        chosen_non_ver = list(dict.fromkeys(incoming_non_ver))
+    else:
+        chosen_non_ver = list(dict.fromkeys(existing_non_ver or [existing_primary]))
+        if incoming_primary and incoming_primary != existing_primary and incoming_primary != "default":
+            ignored_primary = incoming_primary
+
+    merged_versions: list[str] = []
+    for src in (existing_tags, incoming_tags, [batch_tag] if batch_tag else []):
+        for tag in src:
+            if not isinstance(tag, str):
+                continue
+            cleaned = tag.strip()
+            if not cleaned:
+                continue
+            if cleaned in merged_versions or cleaned in chosen_non_ver:
+                continue
+            if is_version_tag(cleaned) or cleaned == (batch_tag or "").strip():
+                merged_versions.append(cleaned)
+
+    merged = chosen_non_ver + merged_versions
+    return (merged or ["default"]), ignored_primary
+
+
+def match_controller_split_exception(
+    prefix: str, exceptions: list[dict[str, Any]] | None
+) -> dict[str, Any] | None:
+    """检查 CTRL-001 控制器跨目录拆分是否在 validation_exceptions 中显式豁免。"""
+    if not exceptions:
+        return None
+    norm = prefix.rstrip("/") or "/"
+    candidates = (norm, "/") if norm == "/" else (norm, norm + "/")
+    for rule in exceptions:
+        if "CTRL-001" not in rule["codes"]:
+            continue
+        if rule["method"] not in ("*", ""):
+            continue
+        if any(fnmatch.fnmatchcase(cand, rule["path"]) for cand in candidates):
+            return rule
+    return None
+
+
+def find_controller_prefix_splits(
+    modules_dir: Path,
+    documents: dict[Path, dict[str, Any]],
+    exceptions: list[dict[str, Any]] | None = None,
+) -> tuple[list[Issue], set[int]]:
+    """检查同一控制器 URL 一级前缀是否散落在 2 个及以上顶层模块目录中。"""
+    groups: dict[str, dict[str, Any]] = {}
+    for file_path, document in sorted(documents.items(), key=lambda kv: str(kv[0])):
+        domain = module_top_domain(modules_dir, file_path)
+        rel_file = str(file_path.resolve().relative_to(modules_dir.resolve()))
+        for route, method, _, _ in iter_operations(document):
+            prefix = route_controller_prefix(route)
+            bucket = groups.setdefault(prefix.lower(), {"display": prefix, "domains": {}})
+            bucket["domains"].setdefault(domain, set()).add(rel_file)
+
+    issues: list[Issue] = []
+    matched_rule_ids: set[int] = set()
+    for norm_key in sorted(groups):
+        bucket = groups[norm_key]
+        domains_map: dict[str, set[str]] = bucket["domains"]
+        if len(domains_map) <= 1:
+            continue
+        prefix = bucket["display"]
+        detail = "；".join(
+            f"{dom} ({', '.join(sorted(files))})"
+            for dom, files in sorted(domains_map.items())
+        )
+        msg = (
+            f"控制器前缀 '{prefix}' 分散在 {len(domains_map)} 个顶层模块目录 ({detail})，"
+            "须收拢到同一控制器/稳定业务域目录下，或在 project.json 登记 CTRL-001 例外"
+        )
+        rule = match_controller_split_exception(prefix, exceptions)
+        if rule is not None:
+            matched_rule_ids.add(id(rule))
+            issues.append(
+                Issue(
+                    "CTRL-001",
+                    f"{msg} [已豁免: {rule['reason']}]",
+                    severity="waived",
+                    op_key=("*", prefix),
+                )
+            )
+        else:
+            issues.append(Issue("CTRL-001", msg, severity="error", op_key=("*", prefix)))
+    return issues, matched_rule_ids
 
 
 def find_duplicate_operations(

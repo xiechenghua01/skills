@@ -39,13 +39,19 @@ from _openapi_common import (
     apply_validation_exceptions,
     build_openapi_wrapper,
     dump_openapi_json,
+    find_controller_prefix_splits,
     find_duplicate_operations,
     index_project_operations,
+    is_version_tag,
     iter_operations,
     load_validation_exceptions,
+    match_controller_split_exception,
     match_validation_exception,
+    merge_operation_tags,
+    module_top_domain,
     parse_validation_exceptions,
     primary_business_tag,
+    route_controller_prefix,
     strict_json_loads,
 )
 import validate_openapi
@@ -116,8 +122,10 @@ def load_project_config(project_dir: Path) -> dict[str, Any]:
 def run_all_validators_on_files(
     files: list[Path],
     exceptions: list[dict[str, Any]] | None = None,
+    modules_dir: Path | None = None,
+    docs_by_path: dict[Path, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """对一批规范文件运行三项契约校验，统一应用例外白名单并返回结构化汇总。"""
+    """对一批规范文件运行三项契约校验与可选控制器聚拢校验，统一应用例外白名单。"""
     exc_list = exceptions or []
     seen: dict[str, str] = {}
     file_results: list[dict[str, Any]] = []
@@ -176,6 +184,21 @@ def run_all_validators_on_files(
             }
         )
 
+    project_issues: list[dict[str, str]] = []
+    if modules_dir is not None and docs_by_path is not None:
+        ctrl_issues, ctrl_matched_ids = find_controller_prefix_splits(
+            modules_dir, docs_by_path, exceptions=exc_list
+        )
+        matched_rule_ids.update(ctrl_matched_ids)
+        for iss in ctrl_issues:
+            project_issues.append(iss.as_dict())
+            if iss.severity == "error":
+                total_errors += 1
+            elif iss.severity == "waived":
+                total_waived += 1
+            elif iss.severity == "hint":
+                total_hints += 1
+
     unused_rules = [
         {
             "method": r["method"],
@@ -193,6 +216,7 @@ def run_all_validators_on_files(
         "total_waived": total_waived,
         "total_hints": total_hints,
         "files": file_results,
+        "project_issues": project_issues,
         "unused_exceptions": unused_rules,
     }
 
@@ -465,19 +489,38 @@ def cmd_audit(args: argparse.Namespace) -> int:
         for m, r, files in dups:
             rels = [str(Path(f).relative_to(proj)) for f in files]
             print(f"  [DUP] {m} {r} -> {', '.join(rels)}")
-        return 1
-    print("Cross-file duplicate operations: 0")
-    return 0
+    else:
+        print("Cross-file duplicate operations: 0")
+
+    exceptions = load_validation_exceptions(project_dir=proj)
+    ctrl_issues, _ = find_controller_prefix_splits(proj / "modules", docs, exceptions=exceptions)
+    ctrl_errs = [i for i in ctrl_issues if i.severity == "error"]
+    ctrl_waived = [i for i in ctrl_issues if i.severity == "waived"]
+    if ctrl_waived:
+        print(f"Waived controller prefix splits ({len(ctrl_waived)}):")
+        for iss in ctrl_waived:
+            print(f"  [WAIVED-CTRL] {iss.message}")
+    if ctrl_errs:
+        print(f"Controller prefix splits detected ({len(ctrl_errs)}):")
+        for iss in ctrl_errs:
+            print(f"  [SPLIT-CTRL] {iss.message}")
+    else:
+        print("Controller prefix splits across dirs: 0")
+
+    return 1 if (dups or ctrl_errs) else 0
 
 
 def cmd_validate_project(args: argparse.Namespace) -> int:
     proj = Path(args.project_dir)
-    docs = load_modules_from_dir(proj / "modules")
+    modules_dir = proj / "modules"
+    docs = load_modules_from_dir(modules_dir)
     if not docs:
-        print(f"未在 {proj / 'modules'} 下找到任何 *.openapi.json 文件", file=sys.stderr)
+        print(f"未在 {modules_dir} 下找到任何 *.openapi.json 文件", file=sys.stderr)
         return 2
     exceptions = load_validation_exceptions(project_dir=proj)
-    res = run_all_validators_on_files(list(docs.keys()), exceptions=exceptions)
+    res = run_all_validators_on_files(
+        list(docs.keys()), exceptions=exceptions, modules_dir=modules_dir, docs_by_path=docs
+    )
     unused_fail = bool(args.strict_exceptions and res["unused_exceptions"])
 
     if args.json:
@@ -498,6 +541,9 @@ def cmd_validate_project(args: argparse.Namespace) -> int:
             print(f"  [ERROR] {rel} [{err['code']}] {err['message']}")
         for w in f["waived"]:
             print(f"  [WAIVED] {rel} [{w['code']}] {w['message']}")
+    for piss in res.get("project_issues", []):
+        tag = "ERROR" if piss["severity"] == "error" else "WAIVED"
+        print(f"  [{tag}] modules/ [{piss['code']}] {piss['message']}")
     if res["unused_exceptions"]:
         print(f"Unused validation_exceptions rules ({len(res['unused_exceptions'])}):")
         for u in res["unused_exceptions"]:
@@ -628,12 +674,82 @@ def cmd_ingest_check(args: argparse.Namespace) -> int:
         if len(occ) > 1:
             first_op = occ[0][1]
             identical = all(o == first_op for _, o in occ[1:])
+            sources = [
+                {
+                    "file": fn,
+                    "summary": str(o.get("summary") or ""),
+                    "primary_tag": primary_business_tag(o),
+                    "version_tags": [t for t in (o.get("tags") or []) if isinstance(t, str) and is_version_tag(t)],
+                }
+                for fn, o in occ
+            ]
+            primaries = list(dict.fromkeys(s["primary_tag"] for s in sources))
             duplicates.append(
                 {
                     "method": m_up,
                     "path": route,
                     "files": [fn for fn, _ in occ],
                     "identical": identical,
+                    "primary_tag_conflict": len(primaries) > 1,
+                    "primary_tags": primaries,
+                    "sources": sources,
+                }
+            )
+
+    existing_collisions: list[dict[str, Any]] = []
+    prefix_buckets: dict[str, dict[str, Any]] = {}
+    for (m_up, route), occ in sorted(op_sources.items()):
+        pref = route_controller_prefix(route)
+        pb = prefix_buckets.setdefault(pref.lower(), {"prefix": pref, "top_roots": {}, "project_domains": {}})
+        for fn, o in occ:
+            ptag = primary_business_tag(o)
+            top_root = ptag.split("/", 1)[0]
+            pb["top_roots"].setdefault(top_root, set()).add(fn)
+
+    proj_arg = getattr(args, "project_dir", None)
+    if proj_arg:
+        proj = Path(proj_arg).expanduser().resolve()
+        modules_dir = proj / "modules"
+        existing_docs = load_modules_from_dir(modules_dir)
+        existing_idx = index_project_operations(existing_docs)
+        for (m_up, route), ex in sorted(existing_idx.items()):
+            pref = route_controller_prefix(route)
+            pb = prefix_buckets.setdefault(pref.lower(), {"prefix": pref, "top_roots": {}, "project_domains": {}})
+            ex_rel = str(Path(ex["file"]).relative_to(proj))
+            ex_primary = primary_business_tag(ex["operation"])
+            pb["top_roots"].setdefault(ex_primary.split("/", 1)[0], set()).add(f"[project] {ex_rel}")
+            pb["project_domains"].setdefault(module_top_domain(modules_dir, Path(ex["file"])), set()).add(ex_rel)
+            if (m_up, route) in op_sources:
+                incoming_sources = [
+                    {
+                        "file": fn,
+                        "primary_tag": primary_business_tag(o),
+                        "version_tags": [t for t in (o.get("tags") or []) if isinstance(t, str) and is_version_tag(t)],
+                    }
+                    for fn, o in op_sources[(m_up, route)]
+                ]
+                tag_conflict = any(s["primary_tag"] != ex_primary for s in incoming_sources)
+                existing_collisions.append(
+                    {
+                        "method": m_up,
+                        "path": route,
+                        "existing_file": ex_rel,
+                        "existing_primary_tag": ex_primary,
+                        "existing_tags": ex["operation"].get("tags", []),
+                        "primary_tag_conflict": tag_conflict,
+                        "incoming": incoming_sources,
+                    }
+                )
+
+    prefix_conflicts: list[dict[str, Any]] = []
+    for norm_pref in sorted(prefix_buckets):
+        pb = prefix_buckets[norm_pref]
+        if len(pb["top_roots"]) > 1 or len(pb["project_domains"]) > 1:
+            prefix_conflicts.append(
+                {
+                    "prefix": pb["prefix"],
+                    "top_tag_roots": {k: sorted(v) for k, v in sorted(pb["top_roots"].items())},
+                    "project_domains": {k: sorted(v) for k, v in sorted(pb["project_domains"].items())},
                 }
             )
 
@@ -641,6 +757,8 @@ def cmd_ingest_check(args: argparse.Namespace) -> int:
         "files": file_summaries,
         "unique_operations": len(op_sources),
         "duplicates": duplicates,
+        "existing_project_collisions": existing_collisions,
+        "controller_prefix_conflicts": prefix_conflicts,
         "suspicious_headers": suspicious_headers,
         "non_200_operations": non_200_ops,
         "outbound_candidates": outbound_candidates,
@@ -654,7 +772,7 @@ def cmd_ingest_check(args: argparse.Namespace) -> int:
             "# Apifox 导出入仓预检报告（ingest-check）",
             "",
             f"- 扫描文件数：{len(file_summaries)} 份 · 去重后唯一接口：{len(op_sources)} 个",
-            f"- 跨文件重复接口：{len(duplicates)} 个 · 疑似抓包/鉴权头：{len(suspicious_headers)} 处 · 含非 200 响应：{len(non_200_ops)} 个 · 疑似出站调用候选：{len(outbound_candidates)} 个",
+            f"- 跨导出重复接口：{len(duplicates)} 个 · 与现有项目重名：{len(existing_collisions)} 个 · 控制器前缀分裂：{len(prefix_conflicts)} 组 · 疑似抓包/鉴权头：{len(suspicious_headers)} 处 · 含非 200 响应：{len(non_200_ops)} 个 · 疑似出站调用候选：{len(outbound_candidates)} 个",
             "",
             "## 1. 输入文件盘点",
         ]
@@ -663,11 +781,28 @@ def cmd_ingest_check(args: argparse.Namespace) -> int:
                 lines.append(f"- `{fs['file']}` — 解析失败：{fs['error']}")
             else:
                 lines.append(f"- `{fs['file']}` — {fs['ops']} ops ({fs['bytes']:,} B)")
-        lines += ["", "## 2. 跨导出重复接口"]
+        lines += ["", "## 2. 跨导出重复接口（主目录标签冲突须保留原所属模块）"]
         for d in duplicates:
             tag = "内容完全一致" if d["identical"] else "定义存在差异，须回代码裁决"
-            lines.append(f"- `{d['method']} {d['path']}`（{tag}）-> {', '.join(d['files'])}")
+            pt = f"；**tags[0] 冲突**: {' vs '.join(d['primary_tags'])}" if d["primary_tag_conflict"] else ""
+            lines.append(f"- `{d['method']} {d['path']}`（{tag}{pt}）-> {', '.join(d['files'])}")
         if not duplicates:
+            lines.append("- （无）")
+        if proj_arg:
+            lines += ["", "## 2.1 与已有项目契约仓重叠（锁定原文件与原 tags[0]，仅并集追加版本）"]
+            for ec in existing_collisions:
+                flag = "【主目录冲突：严禁覆盖】" if ec["primary_tag_conflict"] else "主目录一致"
+                inc_desc = ", ".join(f"{s['file']}:{s['primary_tag']}" for s in ec["incoming"])
+                lines.append(
+                    f"- `{ec['method']} {ec['path']}` {flag}：现有 `{ec['existing_file']}` (`{ec['existing_primary_tag']}`) vs 导入 ({inc_desc})"
+                )
+            if not existing_collisions:
+                lines.append("- （无）")
+        lines += ["", "## 2.2 控制器前缀跨顶层分组冲突（防止同控制器拆散）"]
+        for pc in prefix_conflicts:
+            roots = "；".join(f"{r} ({', '.join(fs)})" for r, fs in pc["top_tag_roots"].items())
+            lines.append(f"- `{pc['prefix']}*` 跨越多个顶层目录/标签根：{roots}")
+        if not prefix_conflicts:
             lines.append("- （无）")
         lines += ["", "## 3. 疑似抓包/网关鉴权 Header（入仓前核查清理）"]
         for sh in suspicious_headers:
@@ -778,30 +913,66 @@ def cmd_upsert_op(args: argparse.Namespace) -> int:
     payload = load_json_file(Path(args.op_file))
     method = str(payload["method"]).lower()
     route = str(payload["path"])
-    op = payload["operation"]
+    op = copy.deepcopy(payload["operation"])
 
-    append_batch_tag_idempotent(op, args.batch)
+    modules_dir = proj / "modules"
+    docs = load_modules_from_dir(modules_dir)
+    idx = index_project_operations(docs)
+    key = (method.upper(), route)
+    exceptions = load_validation_exceptions(project_dir=proj)
+
+    if key in idx:
+        target_path = Path(idx[key]["file"])
+        category = "modified"
+        merged_tags, ignored_primary = merge_operation_tags(
+            idx[key]["operation"],
+            op,
+            batch_tag=args.batch,
+            retag_primary=bool(getattr(args, "retag_primary", False)),
+        )
+        op["tags"] = merged_tags
+        if ignored_primary:
+            print(
+                f"提示：{method.upper()} {route} 锁定原有主目录标签 {merged_tags[0]!r}，"
+                f"已忽略冲突目录标签 {ignored_primary!r}（如需主动迁移主目录请显式传入 --retag-primary）",
+                file=sys.stderr,
+            )
+    else:
+        append_batch_tag_idempotent(op, args.batch)
+        rel = payload.get("target_file") or payload.get("source_file") or "modules/default.openapi.json"
+        target_path = proj / rel
+        category = "added"
+        if modules_dir.exists() and target_path.resolve().is_relative_to(modules_dir.resolve()):
+            prefix = route_controller_prefix(route)
+            target_domain = module_top_domain(modules_dir, target_path)
+            other_domains = sorted(
+                {
+                    module_top_domain(modules_dir, Path(p))
+                    for p, d in docs.items()
+                    for r, _, _, _ in iter_operations(d)
+                    if route_controller_prefix(r).lower() == prefix.lower()
+                    and module_top_domain(modules_dir, Path(p)) != target_domain
+                }
+            )
+            if (
+                other_domains
+                and not getattr(args, "allow_split_controller", False)
+                and match_controller_split_exception(prefix, exceptions) is None
+            ):
+                print(
+                    f"原子写回被拦截：[CTRL-001] 控制器前缀 {prefix!r} 已归属于 {', '.join(other_domains)}/，"
+                    f"禁止拆散写入 {target_domain}/；请合并到原控制器目录下（或登记 CTRL-001 例外 / 传入 --allow-split-controller）",
+                    file=sys.stderr,
+                )
+                return 1
 
     if not args.skip_validate:
-        exceptions = load_validation_exceptions(project_dir=proj)
         errors = validate_single_operation_doc(route, method, op, "single-op-check.openapi.json", exceptions=exceptions)
         if errors:
             print(f"原子写回被拦截：{method.upper()} {route} 未通过契约校验：", file=sys.stderr)
             for err in errors:
                 print(f"  - [{err['code']}] {err['message']}", file=sys.stderr)
             return 1
-
-    docs = load_modules_from_dir(proj / "modules")
-    idx = index_project_operations(docs)
-    key = (method.upper(), route)
-
-    if key in idx:
-        target_path = Path(idx[key]["file"])
-        category = "modified"
-    else:
-        rel = payload.get("target_file") or payload.get("source_file") or "modules/default.openapi.json"
-        target_path = proj / rel
-        category = "added"
 
     if target_path.exists():
         doc = docs[target_path]
@@ -1683,9 +1854,12 @@ def cmd_compare_issues(args: argparse.Namespace) -> int:
         sigs: set[tuple[str, str, str]] = set()
         for f in payload.get("files") or []:
             fname = Path(f.get("file", "")).name
-            for issue in f.get("issues") or []:
+            for issue in f.get("issues") or f.get("errors") or []:
                 if issue.get("severity", "error") == "error":
                     sigs.add((fname, issue.get("code", ""), issue.get("message", "")))
+        for issue in payload.get("project_issues") or []:
+            if issue.get("severity", "error") == "error":
+                sigs.add(("modules/", issue.get("code", ""), issue.get("message", "")))
         return sigs
 
     old_sigs = collect(before)
@@ -1718,6 +1892,7 @@ def main() -> int:
     p_ing = sub.add_parser("ingest-check")
     p_ing.add_argument("--inputs", nargs="+")
     p_ing.add_argument("--input-dir")
+    p_ing.add_argument("--project-dir")
     p_ing.add_argument("--json", action="store_true")
     p_ing.add_argument("--out")
 
@@ -1750,6 +1925,8 @@ def main() -> int:
     p_ups.add_argument("--base-tag")
     p_ups.add_argument("--max-bytes", type=int, default=0)
     p_ups.add_argument("--skip-validate", action="store_true")
+    p_ups.add_argument("--retag-primary", action="store_true")
+    p_ups.add_argument("--allow-split-controller", action="store_true")
 
     p_dep = sub.add_parser("deprecate-op")
     p_dep.add_argument("--project-dir", required=True)

@@ -846,6 +846,235 @@ class LifecycleAndValidationTests(unittest.TestCase):
             tag_doc = json.loads(tag_full_path.read_text(encoding="utf-8"))
             self.assertEqual(set(tag_doc["paths"].keys()), {"/syncConfig/save", "/callback"})
 
+    def test_controller_grouping_tag_locking_and_ingest_conflicts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            proj = repo / "projects" / "uav-demo"
+            run_tool(
+                "openapi_lifecycle.py",
+                "init-project",
+                "--repo-root",
+                str(repo),
+                "--project-id",
+                "uav-demo",
+                "--display-name",
+                "无人机测试系统",
+            )
+            # 1) Seed existing /user/save under modules/user/account.openapi.json
+            save_op = make_min_op("新建用户", "用户模块/账户模块", ["v1.0", "v1.2", "v1.4"])
+            user_doc = lc.build_openapi_wrapper({}, "无人机测试系统", "用户账号", "v1.4", {"/user/save": {"post": save_op}})
+            user_file = proj / "modules" / "user" / "account.openapi.json"
+            user_file.parent.mkdir(parents=True, exist_ok=True)
+            user_file.write_text(lc.dump_openapi_json(user_doc), encoding="utf-8")
+
+            # 2) Upsert conflicting feature tag into existing op WITHOUT --retag-primary:
+            #    must keep 用户模块/账户模块 + union historical versions + append v1.6.3.1 in-place
+            mod_op = make_min_op("新增用户", "监管审查/用户基础资料", ["v1.6.3.1"])
+            op_f = Path(tmp) / "mod_user_save.json"
+            op_f.write_text(
+                lc.dump_openapi_json(
+                    {
+                        "target_file": "modules/regulatory-review/user-profile.openapi.json",
+                        "method": "post",
+                        "path": "/user/save",
+                        "operation": mod_op,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            up = run_tool(
+                "openapi_lifecycle.py",
+                "upsert-op",
+                "--project-dir",
+                str(proj),
+                "--op-file",
+                str(op_f),
+                "--batch",
+                "v1.6.3.1",
+            )
+            self.assertEqual(up.returncode, 0, up.stdout + up.stderr)
+            self.assertIn("锁定原有主目录标签", up.stderr)
+            self.assertFalse((proj / "modules" / "regulatory-review" / "user-profile.openapi.json").exists())
+            updated_doc = json.loads(user_file.read_text(encoding="utf-8"))
+            self.assertEqual(
+                updated_doc["paths"]["/user/save"]["post"]["tags"],
+                ["用户模块/账户模块", "v1.0", "v1.2", "v1.4", "v1.6.3.1"],
+            )
+
+            # 3) Explicit --retag-primary overrides primary folder while preserving version union
+            retag_op = make_min_op("新增用户", "用户模块/基础档案", [])
+            op_rt = Path(tmp) / "retag_user.json"
+            op_rt.write_text(
+                lc.dump_openapi_json({"method": "post", "path": "/user/save", "operation": retag_op}),
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                run_tool(
+                    "openapi_lifecycle.py",
+                    "upsert-op",
+                    "--project-dir",
+                    str(proj),
+                    "--op-file",
+                    str(op_rt),
+                    "--retag-primary",
+                ).returncode,
+                0,
+            )
+            retagged_doc = json.loads(user_file.read_text(encoding="utf-8"))
+            self.assertEqual(
+                retagged_doc["paths"]["/user/save"]["post"]["tags"],
+                ["用户模块/基础档案", "v1.0", "v1.2", "v1.4", "v1.6.3.1"],
+            )
+
+            # Restore back to 账户模块 for remaining checks
+            restored_op = make_min_op("新建用户", "用户模块/账户模块", [])
+            op_rest = Path(tmp) / "rest.json"
+            op_rest.write_text(
+                lc.dump_openapi_json({"method": "post", "path": "/user/save", "operation": restored_op}),
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                run_tool(
+                    "openapi_lifecycle.py",
+                    "upsert-op",
+                    "--project-dir",
+                    str(proj),
+                    "--op-file",
+                    str(op_rest),
+                    "--retag-primary",
+                ).returncode,
+                0,
+            )
+
+            # 4) Adding new /user/audit into another top-level dir MUST be blocked by CTRL-001
+            audit_op = make_min_op("资质审核", "飞行用户资质审核", ["v1.6.3.2"])
+            op_bad_dir = Path(tmp) / "bad_dir.json"
+            op_bad_dir.write_text(
+                lc.dump_openapi_json(
+                    {
+                        "target_file": "modules/flight-license-audit/audit.openapi.json",
+                        "method": "get",
+                        "path": "/user/audit",
+                        "operation": audit_op,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            blk = run_tool(
+                "openapi_lifecycle.py",
+                "upsert-op",
+                "--project-dir",
+                str(proj),
+                "--op-file",
+                str(op_bad_dir),
+                "--batch",
+                "v1.6.3.2",
+            )
+            self.assertEqual(blk.returncode, 1)
+            self.assertIn("CTRL-001", blk.stderr)
+
+            # Writing it under modules/user/ with sub-folder tag 用户模块/飞行资质审核 succeeds
+            op_good_dir = Path(tmp) / "good_dir.json"
+            audit_good_op = make_min_op("资质审核", "用户模块/飞行资质审核", ["v1.6.3.2"])
+            op_good_dir.write_text(
+                lc.dump_openapi_json(
+                    {
+                        "target_file": "modules/user/flight-license-audit.openapi.json",
+                        "method": "get",
+                        "path": "/user/audit",
+                        "operation": audit_good_op,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                run_tool(
+                    "openapi_lifecycle.py",
+                    "upsert-op",
+                    "--project-dir",
+                    str(proj),
+                    "--op-file",
+                    str(op_good_dir),
+                    "--batch",
+                    "v1.6.3.2",
+                ).returncode,
+                0,
+            )
+
+            # 5) Create an on-disk cross-dir split & verify audit + validate-project + CTRL-001 exception waiver
+            split_file = proj / "modules" / "regulatory-review" / "stray-user.openapi.json"
+            split_file.parent.mkdir(parents=True, exist_ok=True)
+            split_file.write_text(
+                lc.dump_openapi_json(
+                    lc.build_openapi_wrapper(
+                        {},
+                        "Stray",
+                        "Desc",
+                        "v1.6.3.1",
+                        {"/api/v1/user/stray": {"get": make_min_op("离散用户接口", "监管审查/用户资料", ["v1.6.3.1"])}},
+                    )
+                ),
+                encoding="utf-8",
+            )
+            # Note: /api/v1/user/stray strips api/v1 -> prefix /user -> splits with modules/user/!
+            aud_fail = run_tool("openapi_lifecycle.py", "audit", "--project-dir", str(proj))
+            self.assertEqual(aud_fail.returncode, 1)
+            self.assertIn("[SPLIT-CTRL]", aud_fail.stdout)
+            vp_fail = run_tool("openapi_lifecycle.py", "validate-project", "--project-dir", str(proj), "--json")
+            self.assertEqual(vp_fail.returncode, 1)
+            vp_json = json.loads(vp_fail.stdout)
+            self.assertEqual(vp_json["project_issues"][0]["code"], "CTRL-001")
+
+            # compare-issues catches project-level CTRL-001 error cleanly
+            vp_clean_baseline = Path(tmp) / "vp_clean.json"
+            vp_clean_baseline.write_text(json.dumps({"files": [], "project_issues": []}), encoding="utf-8")
+            vp_bad_path = Path(tmp) / "vp_bad.json"
+            vp_bad_path.write_text(vp_fail.stdout, encoding="utf-8")
+            cmp_proc = run_tool("openapi_lifecycle.py", "compare-issues", "--before", str(vp_clean_baseline), "--after", str(vp_bad_path))
+            self.assertEqual(cmp_proc.returncode, 1)
+            self.assertIn("CTRL-001", cmp_proc.stdout)
+
+            # Waiving CTRL-001 via validation_exceptions allows strict-exceptions pass
+            pconf = json.loads((proj / "project.json").read_text(encoding="utf-8"))
+            pconf["validation_exceptions"] = [
+                {"method": "*", "path": "/user/*", "codes": ["CTRL-001"], "reason": "临时迁移期豁免"}
+            ]
+            (proj / "project.json").write_text(lc.dump_openapi_json(pconf), encoding="utf-8")
+            vp_waived = run_tool("openapi_lifecycle.py", "validate-project", "--project-dir", str(proj), "--strict-exceptions")
+            self.assertEqual(vp_waived.returncode, 0, vp_waived.stdout + vp_waived.stderr)
+            self.assertIn("waived=1", vp_waived.stdout)
+
+            # 6) ingest-check --project-dir catches tags[0] conflict and controller prefix split across exports
+            exp_a = Path(tmp) / "exp-old.json"
+            exp_b = Path(tmp) / "exp-new.json"
+            exp_a.write_text(
+                lc.dump_openapi_json(
+                    lc.build_openapi_wrapper({}, "Old", "D", "v1.0", {"/user/save": {"post": make_min_op("新建用户", "用户模块/账户模块", ["v1.0"])}})
+                ),
+                encoding="utf-8",
+            )
+            exp_b.write_text(
+                lc.dump_openapi_json(
+                    lc.build_openapi_wrapper({}, "New", "D", "v1.6.3.1", {"/user/save": {"post": make_min_op("新增用户", "监管审查/用户基础资料", ["v1.6.3.1"])}})
+                ),
+                encoding="utf-8",
+            )
+            ing_chk = run_tool(
+                "openapi_lifecycle.py",
+                "ingest-check",
+                "--inputs",
+                str(exp_a),
+                str(exp_b),
+                "--project-dir",
+                str(proj),
+                "--json",
+            )
+            self.assertEqual(ing_chk.returncode, 0, ing_chk.stderr)
+            ing_data = json.loads(ing_chk.stdout)
+            self.assertTrue(ing_data["duplicates"][0]["primary_tag_conflict"])
+            self.assertTrue(ing_data["existing_project_collisions"][0]["primary_tag_conflict"])
+            self.assertEqual(ing_data["controller_prefix_conflicts"][0]["prefix"], "/user")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
