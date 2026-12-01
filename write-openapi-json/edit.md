@@ -135,11 +135,12 @@ python3 <skill 目录>/scripts/openapi_lifecycle.py remove-op \
      --repo-root <契约仓根目录> --modules-rel projects/<project_id>/modules \
      --base <base_tag或指定历史tag> --target <WORKTREE或目标tag>
    ```
-   即使中间经历了文件拆分或模块搬迁，也能准确产出字段与标签级增删改（区分 `[仅标签/说明]` 与实体字段变更）、新标废弃及存量待清理废弃提醒。
-3. **生成交付物与发版收口**：
-   - 内部 Apifox 单份增量交付：`export-batch --project-dir <项目目录> --batch <版本号>`（导入时提醒在 Apifox 选**模块根目录**且禁开删除清理）；
-   - 内部 Apifox 全量一次导入：`export-full --project-dir <项目目录> [--ref <WORKTREE|main|tag>] [--exclude-deprecated]`（将 `modules/` 无损合并为 `exports/full/<ver>/<project_id>-full.openapi.json`，不提交回 `modules/`）；
-   - 外部对接裁剪包：`export-partner --project-dir <项目目录> --partner-name <名称> --prefix <前缀>`（产出裁剪 JSON + `INTEGRATION.md`）；
+   即使中间经历了文件拆分或模块搬迁，也能精确产出字段级**改前 → 改后**变化（含参数必填、类型、枚举、字段解释文案、接口 `description` 变更行）、新标废弃及存量待清理废弃提醒。
+3. **生成三通道交付物与发版收口**：
+   - 面向人看全量（UI）：`export-full`（合并全量包）+ `export-docs`（自包含 Scalar + 离线零依赖回退页 `index.html`）；主干合入后用 `sync-apifox` 自动推送到 Apifox 根目录（开发分支勿直推共用 Apifox 主目录）；
+   - 面向前端 Agent 边开发边联调：`export-agent-sync --project-dir <项目目录> [--base main] [--since <last_commit>]`（产出 `diff-vs-base.md`、`diff.json`、`changed-ops.openapi.json` 及 `--since` 本轮增量包，几十 KB 控上下文）；
+   - 内部批次包：`export-batch --project-dir <项目目录> --batch <版本号>`；
+   - 外部第三方开放包：`export-partner --project-dir <项目目录> --all`（按 `partners/<id>.json` 显式白名单裁剪并剥离内部备注与内部版本 tags，产出独立 JSON + `INTEGRATION.md`）；
    - 刷新入口目录：`gen-readme --project-dir <项目目录> --repo-root <契约仓根目录>`；
    - 正式发版合入基线时：`release-batch --project-dir <项目目录> --batch <版本号>`（自动校验并把清单从 `draft` 转为 `released`、推进 `project.json`，打印建议的手动 Git 命令）。
 4. **交付说明固定要素**：改动范围与版本标签处理（大版本 vs commit 补漏）、`compare-issues` 结果、拆分守恒或导出摘要、仍待确认的缺口（不自动执行 `git commit`/`push`）。

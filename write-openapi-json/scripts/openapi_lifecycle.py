@@ -17,7 +17,11 @@
 - semantic-diff    基于 Git 快照或目录跨文件语义比对，生成字段与标签级变更报告
 - export-batch     按批次清单导出单份合并交付文件（默认给 Apifox 一次导入）
 - export-full      无损合并项目全部 modules/ 导出单份全量包（支持指定 WORKTREE 或 Git ref）
-- export-partner   按前缀/标签/路径裁剪导出外部对接 JSON 与 INTEGRATION.md
+- export-agent-sync 为前端 AI Agent 导出紧凑增量联调包（精确旧→新 Diff + 仅变动接口 JSON）
+- export-partner   支持声明式白名单与脱敏清洗导出第三方开放 JSON 与 INTEGRATION.md
+- export-docs      生成自包含单页静态文档 HTML（Scalar + 离线零依赖回退查看器）
+- export-docs-portal 生成跨项目静态文档门户导航 index.html
+- sync-apifox      通过 Apifox Open API 将 OpenAPI JSON 推送同步到目标项目
 - gen-readme       确定性派生项目入口 README.md 及可选跨项目总索引 README.md
 - compare-issues   比对校验 JSON 输出，确保没有隐藏的新增问题
 """
@@ -28,6 +32,8 @@ import argparse
 import copy
 import datetime as dt
 import hashlib
+import json
+import os
 import re
 import subprocess
 import sys
@@ -53,6 +59,25 @@ from _openapi_common import (
     primary_business_tag,
     route_controller_prefix,
     strict_json_loads,
+)
+from _openapi_delivery import (
+    load_partner_configs,
+    parse_operation_ref_list,
+    render_portal_html,
+    render_scalar_docs_html,
+    select_partner_operations,
+    sync_apifox_openapi,
+    validate_partner_configs,
+)
+from _openapi_diff import (
+    compute_semantic_diff,
+    diff_operation_fields,
+    export_agent_sync_bundle,
+    flatten_schema_props,
+    pick_default_base_ref,
+    render_semantic_diff_markdown,
+    resolve_git_ref,
+    resolve_repo_root,
 )
 import validate_openapi
 import validate_openapi_request_contract
@@ -198,6 +223,22 @@ def run_all_validators_on_files(
                 total_waived += 1
             elif iss.severity == "hint":
                 total_hints += 1
+
+        proj_root = modules_dir.parent
+        if (proj_root / "partners").exists():
+            safe_idx: dict[tuple[str, str], dict[str, Any]] = {}
+            for fkey, doc in docs_by_path.items():
+                if isinstance(doc, dict):
+                    for route, method, op, _ in iter_operations(doc):
+                        safe_idx[(method.upper(), route)] = {"file": str(fkey), "operation": op}
+            for piss in validate_partner_configs(proj_root, safe_idx):
+                project_issues.append(piss.as_dict())
+                if piss.severity == "error":
+                    total_errors += 1
+                elif piss.severity == "waived":
+                    total_waived += 1
+                elif piss.severity == "hint":
+                    total_hints += 1
 
     unused_rules = [
         {
@@ -1248,114 +1289,6 @@ def cmd_release_batch(args: argparse.Namespace) -> int:
     return 0
 
 
-def flatten_schema_props(schema: Any, prefix: str = "") -> dict[str, dict[str, Any]]:
-    out: dict[str, dict[str, Any]] = {}
-    if not isinstance(schema, dict):
-        return out
-    props = schema.get("properties")
-    req_set = set(schema.get("required") or [])
-    if isinstance(props, dict):
-        for name, child in props.items():
-            fpath = f"{prefix}.{name}" if prefix else name
-            if isinstance(child, dict):
-                out[fpath] = {
-                    "type": child.get("type"),
-                    "required": name in req_set,
-                    "enum": child.get("enum"),
-                    "description": child.get("description"),
-                }
-                out.update(flatten_schema_props(child, fpath))
-    add_props = schema.get("additionalProperties")
-    if isinstance(add_props, dict):
-        add_prefix = f"{prefix}{{*}}" if prefix else "{*}"
-        out[add_prefix] = {
-            "type": add_props.get("type"),
-            "required": False,
-            "enum": add_props.get("enum"),
-            "description": add_props.get("description"),
-        }
-        out.update(flatten_schema_props(add_props, add_prefix))
-    items = schema.get("items")
-    if isinstance(items, dict):
-        out.update(flatten_schema_props(items, f"{prefix}[]"))
-    for comb in ("allOf", "anyOf", "oneOf"):
-        variants = schema.get(comb)
-        if isinstance(variants, list):
-            for idx, variant in enumerate(variants):
-                out.update(flatten_schema_props(variant, f"{prefix}.{comb}[{idx}]" if prefix else f"{comb}[{idx}]"))
-    return out
-
-
-def diff_operation_fields(old_op: dict[str, Any], new_op: dict[str, Any]) -> list[str]:
-    changes: list[str] = []
-    if bool(old_op.get("deprecated", False)) != bool(new_op.get("deprecated", False)):
-        changes.append(f"deprecated: {bool(old_op.get('deprecated', False))} -> {bool(new_op.get('deprecated', False))}")
-    old_tags = list(old_op.get("tags") or [])
-    new_tags = list(new_op.get("tags") or [])
-    if old_tags != new_tags:
-        changes.append(f"tags 变更: {old_tags} -> {new_tags}")
-    if old_op.get("summary") != new_op.get("summary"):
-        changes.append(f"summary: '{old_op.get('summary')}' -> '{new_op.get('summary')}'")
-    if old_op.get("description") != new_op.get("description"):
-        changes.append("description 内容更新")
-
-    old_params = {(p.get("in"), p.get("name")): p for p in (old_op.get("parameters") or []) if isinstance(p, dict)}
-    new_params = {(p.get("in"), p.get("name")): p for p in (new_op.get("parameters") or []) if isinstance(p, dict)}
-    for k in sorted(set(new_params) - set(old_params)):
-        p = new_params[k]
-        changes.append(f"入参参数新增 [{k[0]}] {k[1]} (required={p.get('required')}, type={(p.get('schema') or {}).get('type')})")
-    for k in sorted(set(old_params) - set(new_params)):
-        changes.append(f"入参参数移除 [{k[0]}] {k[1]}")
-    for k in sorted(set(old_params) & set(new_params)):
-        if old_params[k] != new_params[k]:
-            changes.append(f"入参参数修改 [{k[0]}] {k[1]}")
-
-    def body_props(op: dict[str, Any]) -> dict[str, dict[str, Any]]:
-        content = (op.get("requestBody") or {}).get("content") or {}
-        merged: dict[str, dict[str, Any]] = {}
-        for media, mobj in content.items():
-            if isinstance(mobj, dict):
-                for fk, fv in flatten_schema_props(mobj.get("schema")).items():
-                    merged[f"({media}) {fk}"] = fv
-        return merged
-
-    old_b, new_b = body_props(old_op), body_props(new_op)
-    for k in sorted(set(new_b) - set(old_b)):
-        changes.append(f"请求体新增字段 {k} (type={new_b[k]['type']}, required={new_b[k]['required']})")
-    for k in sorted(set(old_b) - set(new_b)):
-        changes.append(f"请求体删除字段 {k}")
-    for k in sorted(set(old_b) & set(new_b)):
-        if old_b[k] != new_b[k]:
-            changes.append(f"请求体修改字段 {k}")
-
-    def resp_props(op: dict[str, Any]) -> dict[str, dict[str, Any]]:
-        content = ((op.get("responses") or {}).get("200") or {}).get("content") or {}
-        if not isinstance(content, dict):
-            return {}
-        merged: dict[str, dict[str, Any]] = {}
-        for media, mobj in content.items():
-            if not isinstance(mobj, dict):
-                continue
-            prefix_media = "" if media == "application/json" else f"({media}) "
-            for fk, fv in flatten_schema_props(mobj.get("schema")).items():
-                merged[f"{prefix_media}{fk}"] = fv
-        return merged
-
-    old_r, new_r = resp_props(old_op), resp_props(new_op)
-    for k in sorted(set(new_r) - set(old_r)):
-        changes.append(f"响应新增字段 {k} (type={new_r[k]['type']})")
-    for k in sorted(set(old_r) - set(new_r)):
-        changes.append(f"响应删除字段 {k}")
-    for k in sorted(set(old_r) & set(new_r)):
-        if old_r[k] != new_r[k]:
-            changes.append(f"响应修改字段 {k}")
-
-    if not changes:
-        changes.append("请求/响应示例或格式细节更新")
-
-    return changes
-
-
 def cmd_semantic_diff(args: argparse.Namespace) -> int:
     repo_root = Path(args.repo_root)
     rel_modules = args.modules_rel
@@ -1374,104 +1307,21 @@ def cmd_semantic_diff(args: argparse.Namespace) -> int:
     else:
         target_docs = load_modules_from_git(repo_root, args.target, rel_modules)
 
-    base_idx = index_project_operations(base_docs)
-    target_idx = index_project_operations(target_docs)
-
-    added, removed, newly_deprecated, modified, existing_deprecated = [], [], [], [], []
-    for k in sorted(set(target_idx) - set(base_idx)):
-        op = target_idx[k]["operation"]
-        added.append({"method": k[0], "path": k[1], "summary": op.get("summary", ""), "folder": primary_business_tag(op)})
-    for k in sorted(set(base_idx) - set(target_idx)):
-        op = base_idx[k]["operation"]
-        removed.append({"method": k[0], "path": k[1], "summary": op.get("summary", "")})
-    for k in sorted(set(base_idx) & set(target_idx)):
-        old_op = base_idx[k]["operation"]
-        new_op = target_idx[k]["operation"]
-        if old_op != new_op:
-            field_changes = diff_operation_fields(old_op, new_op)
-            scope = (
-                "contract_changed"
-                if any(old_op.get(sk) != new_op.get(sk) for sk in ("deprecated", "parameters", "requestBody", "responses"))
-                else "tags_or_meta_only"
-            )
-            if not old_op.get("deprecated", False) and new_op.get("deprecated", False):
-                newly_deprecated.append({"method": k[0], "path": k[1], "summary": new_op.get("summary", ""), "changes": field_changes})
-            else:
-                modified.append(
-                    {
-                        "method": k[0],
-                        "path": k[1],
-                        "summary": new_op.get("summary", ""),
-                        "change_scope": scope,
-                        "changes": field_changes,
-                    }
-                )
-        elif new_op.get("deprecated", False):
-            existing_deprecated.append({"method": k[0], "path": k[1], "summary": new_op.get("summary", "")})
+    base_idx = index_project_operations(base_docs) if base_docs else {}
+    target_idx = index_project_operations(target_docs) if target_docs else {}
+    diff_data = compute_semantic_diff(
+        base_idx, target_idx, base_ref, args.target, len(base_docs), len(target_docs)
+    )
 
     if args.json:
-        out_text = dump_openapi_json(
-            {
-                "base": base_ref,
-                "target": args.target,
-                "base_files": len(base_docs),
-                "base_ops": len(base_idx),
-                "target_files": len(target_docs),
-                "target_ops": len(target_idx),
-                "added": added,
-                "modified": modified,
-                "newly_deprecated": newly_deprecated,
-                "removed": removed,
-                "still_deprecated": existing_deprecated,
-            }
-        )
+        out_text = dump_openapi_json(diff_data)
     else:
-        lines = [
-            f"# 跨版本语义变更报告：`{base_ref}` → `{args.target}`",
-            "",
-            f"- 基准快照：{len(base_docs)} 份文件 / {len(base_idx)} 个接口",
-            f"- 目标快照：{len(target_docs)} 份文件 / {len(target_idx)} 个接口",
-            f"- 变更汇总：新增 **{len(added)}** · 修改 **{len(modified)}** · 新标废弃 **{len(newly_deprecated)}** · 物理下线 **{len(removed)}**",
-            "",
-            "## 1. 新增接口",
-        ]
-        for item in added:
-            lines.append(f"- `{item['method']} {item['path']}` — {item['summary']}（目录：`{item['folder']}`）")
-        if not added:
-            lines.append("- （无）")
-
-        lines += ["", "## 2. 更新接口（字段与标签变更）"]
-        for item in modified:
-            badge = " [仅标签/说明]" if item.get("change_scope") == "tags_or_meta_only" else ""
-            lines.append(f"- `{item['method']} {item['path']}` — {item['summary']}{badge}")
-            for ch in item["changes"]:
-                lines.append(f"  - {ch}")
-        if not modified:
-            lines.append("- （无）")
-
-        lines += ["", "## 3. 本版标记废弃（deprecated: true）"]
-        for item in newly_deprecated:
-            lines.append(f"- `{item['method']} {item['path']}` — {item['summary']}")
-            for ch in item["changes"]:
-                lines.append(f"  - {ch}")
-        if not newly_deprecated:
-            lines.append("- （无）")
-
-        lines += ["", "## 4. 物理下线接口"]
-        for item in removed:
-            lines.append(f"- `{item['method']} {item['path']}` — {item['summary']}")
-        if not removed:
-            lines.append("- （无）")
-
-        if existing_deprecated:
-            lines += ["", "## 5. 存量仍处于废弃状态接口（提醒人工确认是否可退场）"]
-            for item in existing_deprecated:
-                lines.append(f"- `{item['method']} {item['path']}` — {item['summary']}")
-
-        out_text = "\n".join(lines) + "\n"
+        out_text = render_semantic_diff_markdown(diff_data)
 
     if args.out:
-        Path(args.out).write_text(out_text, encoding="utf-8")
+        out_path = Path(args.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(out_text, encoding="utf-8")
     print(out_text, end="")
     return 0
 
@@ -1577,13 +1427,17 @@ def cmd_export_batch(args: argparse.Namespace) -> int:
     return write_and_validate_export(out_file, doc, exceptions, "Batch export", len(targets))
 
 
-def cmd_export_full(args: argparse.Namespace) -> int:
-    proj = Path(args.project_dir).resolve()
-    ref = (args.ref or "WORKTREE").strip()
-    docs, pconf, exceptions = load_modules_and_config_at_ref(proj, ref, args.repo_root)
+def _build_full_openapi_doc(
+    proj: Path,
+    ref: str = "WORKTREE",
+    repo_root_arg: str | None = None,
+    version_override: str | None = None,
+    exclude_deprecated: bool = False,
+) -> tuple[dict[str, Any] | None, dict[str, Any], list[dict[str, Any]], dict[str, Any]]:
+    """无损合成完整 OpenAPI 文档及统计元信息，供 export-full / export-docs / sync-apifox 共用。"""
+    docs, pconf, exceptions = load_modules_and_config_at_ref(proj, ref, repo_root_arg)
     if not docs:
-        print(f"在 {ref} 未找到任何模块契约文件", file=sys.stderr)
-        return 1
+        return None, pconf, exceptions, {}
     idx = index_project_operations(docs)
 
     merged_paths: dict[str, Any] = {}
@@ -1592,7 +1446,7 @@ def cmd_export_full(args: argparse.Namespace) -> int:
     for (method, route), entry in sorted(idx.items(), key=lambda kv: (kv[0][1], kv[0][0])):
         op = entry["operation"]
         is_dep = bool(op.get("deprecated", False))
-        if args.exclude_deprecated and is_dep:
+        if exclude_deprecated and is_dep:
             continue
         if is_dep:
             deprecated_count += 1
@@ -1602,12 +1456,11 @@ def cmd_export_full(args: argparse.Namespace) -> int:
 
     total_ops = active_count + deprecated_count
     if total_ops == 0:
-        print("没有可导出的接口", file=sys.stderr)
-        return 1
+        return None, pconf, exceptions, {"empty_ops": True}
 
     project_id = str(pconf.get("project_id") or proj.name)
     display_name = str(pconf.get("display_name") or project_id)
-    out_version = args.version
+    out_version = version_override
     if not out_version:
         if ref == "WORKTREE" and (proj / "batches").exists():
             draft_batches = []
@@ -1631,102 +1484,455 @@ def cmd_export_full(args: argparse.Namespace) -> int:
         out_version,
         merged_paths,
     )
+    meta = {
+        "project_id": project_id,
+        "display_name": display_name,
+        "version": out_version,
+        "ref": ref,
+        "active_count": active_count,
+        "deprecated_count": deprecated_count,
+        "total_ops": total_ops,
+    }
+    return doc, pconf, exceptions, meta
+
+
+def cmd_export_full(args: argparse.Namespace) -> int:
+    proj = Path(args.project_dir).resolve()
+    ref = (args.ref or "WORKTREE").strip()
+    doc, _, exceptions, meta = _build_full_openapi_doc(
+        proj,
+        ref=ref,
+        repo_root_arg=args.repo_root,
+        version_override=args.version,
+        exclude_deprecated=bool(args.exclude_deprecated),
+    )
+    if doc is None:
+        msg = "没有可导出的接口" if meta.get("empty_ops") else f"在 {ref} 未找到任何模块契约文件"
+        print(msg, file=sys.stderr)
+        return 1
+
+    out_version = meta["version"]
+    project_id = meta["project_id"]
     out_file = (
         Path(args.out).expanduser().resolve()
         if args.out
         else proj / "exports" / "full" / out_version / f"{project_id}-full.openapi.json"
     )
     note = (
-        f"Summary: version={out_version}, ref={ref}, active={active_count}, deprecated={deprecated_count} "
+        f"Summary: version={out_version}, ref={ref}, active={meta['active_count']}, deprecated={meta['deprecated_count']} "
         f"(Apifox 导入提示：选目标模块「根目录」并采用默认覆盖模式)"
     )
-    return write_and_validate_export(out_file, doc, exceptions, "Full export", total_ops, extra_note=note)
+    return write_and_validate_export(out_file, doc, exceptions, "Full export", meta["total_ops"], extra_note=note)
 
 
-def cmd_export_partner(args: argparse.Namespace) -> int:
-    proj = Path(args.project_dir)
-    pconf = load_project_config(proj)
-    docs = load_modules_from_dir(proj / "modules")
-    idx = index_project_operations(docs)
+def cmd_export_agent_sync(args: argparse.Namespace) -> int:
+    proj = Path(args.project_dir).resolve()
+    repo_root = resolve_repo_root(proj, args.repo_root)
+    rel_proj = proj.relative_to(repo_root).as_posix()
+    rel_modules = f"{rel_proj}/modules"
+    target_ref = (args.target or "WORKTREE").strip()
 
-    prefixes = args.prefix or []
-    wanted_tags = set(args.tag or [])
-    wanted_paths: set[tuple[str, str]] = set()
-    if args.paths_file:
-        for line in Path(args.paths_file).read_text(encoding="utf-8").splitlines():
-            parts = line.strip().split(maxsplit=1)
-            if len(parts) == 2:
-                wanted_paths.add((parts[0].upper(), parts[1].strip()))
-
-    selected_paths: dict[str, Any] = {}
-    selected_list: list[tuple[str, str, str]] = []
-    for (method, route), entry in sorted(idx.items()):
-        op = entry["operation"]
-        if not args.include_deprecated and op.get("deprecated", False):
-            continue
-        match_prefix = any(route.startswith(p) for p in prefixes)
-        match_tag = bool(wanted_tags & set(op.get("tags") or []))
-        match_explicit = (method, route) in wanted_paths
-        if match_prefix or match_tag or match_explicit:
-            selected_paths.setdefault(route, {})[method.lower()] = op
-            selected_list.append((method, route, op.get("summary", "")))
-
-    if not selected_list:
-        print("没有匹配到可导出的外部对接接口", file=sys.stderr)
+    if target_ref == "WORKTREE":
+        target_docs = load_modules_from_dir(proj / "modules")
+        pconf = load_project_config(proj)
+        head_commit = resolve_git_ref(repo_root, "HEAD")
+    else:
+        target_docs, pconf, _ = load_modules_and_config_at_ref(proj, target_ref, str(repo_root))
+        head_commit = resolve_git_ref(repo_root, target_ref)
+    if not target_docs:
+        print(f"在 {target_ref} 未找到任何模块契约文件", file=sys.stderr)
         return 1
 
-    partner_cfg = pconf.get("partner_defaults") or {}
-    display_name = str(pconf.get("display_name") or proj.name)
-    base_ver = str(pconf.get("latest_version") or "1.0.0")
-    info_desc = (
-        f"对外对接裁剪包（{args.partner_name}，基线 {base_ver}）。"
-        f"测试环境：{partner_cfg.get('staging_url', 'TBD')}；"
-        f"鉴权方式：{partner_cfg.get('auth_scheme', 'TBD')}；"
-        f"完整接入协议见随包 INTEGRATION.md。"
+    explicit_base = (args.base or "").strip()
+    if explicit_base.upper() == "EMPTY":
+        base_ref = "EMPTY"
+        base_commit = None
+        base_docs: dict[Any, dict[str, Any]] = {}
+    else:
+        base_ref = explicit_base or (pick_default_base_ref(repo_root, pconf, target_ref) or "")
+        if not base_ref:
+            base_ref = "EMPTY"
+            base_commit = None
+            base_docs = {}
+        else:
+            base_commit = resolve_git_ref(repo_root, base_ref)
+            if base_commit is None:
+                print(f"指定的 --base Git 引用不存在: {base_ref}", file=sys.stderr)
+                return 2
+            if head_commit and base_commit == head_commit and not explicit_base:
+                base_ref = "EMPTY"
+                base_commit = None
+                base_docs = {}
+            else:
+                base_docs = load_modules_from_git(repo_root, base_ref, rel_modules)
+
+    since_docs: dict[Any, dict[str, Any]] | None = None
+    since_commit: str | None = None
+    since_ref = (args.since or "").strip() or None
+    if since_ref:
+        if since_ref.upper() == "EMPTY":
+            since_docs = {}
+        else:
+            since_commit = resolve_git_ref(repo_root, since_ref)
+            if since_commit is None:
+                print(f"指定的 --since Git 引用不存在: {since_ref}", file=sys.stderr)
+                return 2
+            since_docs = load_modules_from_git(repo_root, since_ref, rel_modules)
+
+    target_slug = re.sub(r"[^a-zA-Z0-9._-]+", "-", target_ref).strip("-") or "worktree"
+    out_dir = (
+        Path(args.out_dir).expanduser().resolve()
+        if args.out_dir
+        else proj / "exports" / "agent-sync" / target_slug
     )
+    meta = export_agent_sync_bundle(
+        proj,
+        pconf,
+        base_docs,
+        target_docs,
+        base_ref,
+        target_ref,
+        out_dir,
+        base_commit,
+        head_commit,
+        since_docs=since_docs,
+        since_ref=since_ref,
+        since_commit=since_commit,
+    )
+    c = meta["counts_vs_base"]
+    print(
+        f"Exported frontend agent sync bundle: {out_dir} "
+        f"(base={base_ref}, +{c['added']} ~{c['modified']} dep={c['newly_deprecated']} -{c['removed']})"
+    )
+    if meta["counts_since"] is not None:
+        sc = meta["counts_since"]
+        print(
+            f"Since {since_ref}: +{sc['added']} ~{sc['modified']} dep={sc['newly_deprecated']} -{sc['removed']}"
+        )
+    return 0
+
+
+def _export_single_partner(
+    proj: Path,
+    pconf: dict[str, Any],
+    idx: dict[tuple[str, str], dict[str, Any]],
+    exceptions: list[dict[str, Any]],
+    partner_id: str,
+    partner_cfg: dict[str, Any],
+    out_dir_override: str | None = None,
+) -> int:
+    selected_paths, selected_list = select_partner_operations(idx, partner_cfg)
+    if not selected_list:
+        print(f"合作方 {partner_id} 没有匹配到可导出的外部对接接口", file=sys.stderr)
+        return 1
+
+    partner_defaults = pconf.get("partner_defaults") or {}
+    display_name = str(pconf.get("display_name") or proj.name)
+    partner_display = str(partner_cfg.get("display_name") or partner_id)
+    base_ver = str(pconf.get("latest_version") or "1.0.0")
+    staging_url = str(partner_cfg.get("staging_url") or partner_defaults.get("staging_url") or "TBD")
+    prod_url = str(partner_cfg.get("prod_url") or partner_defaults.get("prod_url") or "TBD")
+    auth_scheme = str(partner_cfg.get("auth_scheme") or partner_defaults.get("auth_scheme") or "TBD")
+    headers = partner_cfg.get("headers") if partner_cfg.get("headers") is not None else partner_defaults.get("headers", [])
+    envelope = str(
+        partner_cfg.get("response_envelope")
+        or partner_defaults.get("response_envelope")
+        or "统一返回 HTTP 200 JSON：{code, trace_id, message, data}"
+    )
+    custom_desc = str(partner_cfg.get("description") or "").strip()
+    info_desc = (
+        custom_desc
+        or (
+            f"对外对接裁剪包（{partner_display}，基线 {base_ver}）。"
+            f"测试环境：{staging_url}；鉴权方式：{auth_scheme}；完整接入协议见随包 INTEGRATION.md。"
+        )
+    )
+    servers = partner_cfg.get("servers") if isinstance(partner_cfg.get("servers"), list) else []
     doc = build_openapi_wrapper(
         {},
-        f"{display_name} - {args.partner_name}",
+        f"{display_name} - {partner_display}",
         info_desc,
         base_ver,
         selected_paths,
     )
-    out_dir = proj / "exports" / "partners" / args.partner_name
+    out_dir = (
+        Path(out_dir_override).expanduser().resolve()
+        if out_dir_override
+        else proj / "exports" / "partners" / partner_id
+    )
     out_dir.mkdir(parents=True, exist_ok=True)
-    json_path = out_dir / f"{args.partner_name}-api.openapi.json"
-    json_path.write_text(dump_openapi_json(doc), encoding="utf-8")
+    json_path = out_dir / f"{partner_id}-api.openapi.json"
 
     md = [
-        f"# {display_name} — {args.partner_name} 接口对接说明",
+        f"# {display_name} — {partner_display} 接口对接说明",
         "",
+        f"- 合作方标识：`{partner_id}`",
         f"- 基线版本：`{base_ver}`",
         f"- 对接接口数：{len(selected_list)} 个",
         "",
         "## 一、公共环境与地址",
-        f"- 测试环境 Base URL：`{partner_cfg.get('staging_url', 'TBD')}`",
-        f"- 生产环境 Base URL：`{partner_cfg.get('prod_url', 'TBD')}`",
+        f"- 测试环境 Base URL：`{staging_url}`",
+        f"- 生产环境 Base URL：`{prod_url}`",
         "",
         "## 二、公共鉴权与请求头",
-        f"- 鉴权方式：{partner_cfg.get('auth_scheme', 'TBD')}",
-        f"- 公共请求头：`{', '.join(partner_cfg.get('headers', [])) or '无'}`",
+        f"- 鉴权方式：{auth_scheme}",
+        f"- 公共请求头：`{', '.join(str(h) for h in headers) or '无'}`",
         "",
         "## 三、通用响应包装与错误码约定",
-        f"- {partner_cfg.get('response_envelope', '统一返回 HTTP 200 JSON：{code, trace_id, message, data}')}",
+        f"- {envelope}",
         "",
         "## 四、本次授权对接接口清单",
     ] + [f"- `{m} {r}` — {s}" for m, r, s in selected_list]
     md_path = out_dir / "INTEGRATION.md"
     md_path.write_text("\n".join(md) + "\n", encoding="utf-8")
 
-    exceptions = load_validation_exceptions(project_dir=proj)
-    return write_and_validate_export(
+    rc = write_and_validate_export(
         json_path,
         doc,
         exceptions,
-        "Partner export",
+        f"Partner export ({partner_id})",
         len(selected_list),
         extra_note=f"Integration guide: {md_path}",
     )
+    if rc == 0 and servers:
+        doc["servers"] = servers
+        json_path.write_text(dump_openapi_json(doc), encoding="utf-8")
+    return rc
+
+
+def cmd_export_partner(args: argparse.Namespace) -> int:
+    proj = Path(args.project_dir).resolve()
+    ref = (args.ref or "WORKTREE").strip()
+    docs, pconf, exceptions = load_modules_and_config_at_ref(proj, ref, args.repo_root)
+    if not docs:
+        print(f"在 {ref} 未找到任何模块契约文件", file=sys.stderr)
+        return 1
+    idx = index_project_operations(docs)
+
+    if args.validate_only:
+        issues = validate_partner_configs(proj, idx)
+        if issues:
+            for iss in issues:
+                print(f"[ERROR] [{iss.code}] {iss.message}", file=sys.stderr)
+            return 1
+        configs, _ = load_partner_configs(proj)
+        print(f"Partner whitelist validation PASSED ({len(configs)} partner config(s)).")
+        return 0
+
+    configs, cfg_issues = load_partner_configs(proj)
+    if cfg_issues:
+        for iss in cfg_issues:
+            print(f"[ERROR] [{iss.code}] {iss.message}", file=sys.stderr)
+        return 1
+
+    if args.all:
+        if not configs:
+            print(f"未在 {proj / 'partners'} 下找到任何合作方配置文件", file=sys.stderr)
+            return 1
+        rc = 0
+        for pid, cfg in configs.items():
+            out_sub = str(Path(args.out_dir).expanduser().resolve() / pid) if args.out_dir else None
+            rc |= _export_single_partner(proj, pconf, idx, exceptions, pid, cfg, out_dir_override=out_sub)
+        return 1 if rc else 0
+
+    if not args.partner_name:
+        print("必须提供 --partner-name 或使用 --all", file=sys.stderr)
+        return 2
+
+    cfg: dict[str, Any] = {}
+    if args.partner_config:
+        cfg = load_json_file(Path(args.partner_config).expanduser().resolve())
+    elif args.partner_name in configs:
+        cfg = copy.deepcopy(configs[args.partner_name])
+    else:
+        cfg = {"partner_id": args.partner_name, "strip_version_tags": False, "strip_internal_notes": False}
+
+    if args.prefix:
+        cfg["allowed_prefixes"] = list(args.prefix)
+    if args.tag:
+        cfg["allowed_tags"] = list(args.tag)
+    if args.paths_file:
+        lines = Path(args.paths_file).read_text(encoding="utf-8").splitlines()
+        ops_set = parse_operation_ref_list(lines)
+        cfg["allowed_operations"] = sorted(f"{m} {r}" for m, r in ops_set)
+    if args.include_deprecated:
+        cfg["include_deprecated"] = True
+
+    return _export_single_partner(proj, pconf, idx, exceptions, args.partner_name, cfg, out_dir_override=args.out_dir)
+
+
+def cmd_export_docs(args: argparse.Namespace) -> int:
+    ref = (args.ref or "WORKTREE").strip()
+    doc: dict[str, Any] | None = None
+    out_file: Path
+    ref_label = ref
+    if args.openapi_file:
+        src = Path(args.openapi_file).expanduser().resolve()
+        doc = load_json_file(src)
+        out_file = Path(args.out).expanduser().resolve() if args.out else src.with_name("index.html")
+    elif args.project_dir:
+        proj = Path(args.project_dir).resolve()
+        doc, _, _, meta = _build_full_openapi_doc(
+            proj,
+            ref=ref,
+            repo_root_arg=args.repo_root,
+            version_override=args.version,
+            exclude_deprecated=bool(args.exclude_deprecated),
+        )
+        if doc is None:
+            print(f"在 {ref} 未找到可用于生成静态文档的接口", file=sys.stderr)
+            return 1
+        out_file = (
+            Path(args.out).expanduser().resolve()
+            if args.out
+            else proj / "exports" / "docs" / meta["version"] / "index.html"
+        )
+    else:
+        print("必须至少提供 --project-dir 或 --openapi-file", file=sys.stderr)
+        return 2
+
+    inline_js: str | None = None
+    if args.embed_js:
+        inline_js = Path(args.embed_js).expanduser().resolve().read_text(encoding="utf-8")
+
+    html_text = render_scalar_docs_html(
+        doc,
+        title=args.title,
+        ref_label=args.ref_label or ref_label,
+        scalar_url=args.scalar_url,
+        inline_scalar_js=inline_js,
+    )
+    out_file.parent.mkdir(parents=True, exist_ok=True)
+    out_file.write_text(html_text, encoding="utf-8")
+    op_cnt = sum(1 for _ in iter_operations(doc))
+    byte_len = len(html_text.encode("utf-8"))
+    print(f"Exported static API docs HTML: {out_file} ({byte_len:,} B / {byte_len / 1024 / 1024:.2f} MiB, {op_cnt} ops)")
+    return 0
+
+
+def cmd_export_docs_portal(args: argparse.Namespace) -> int:
+    docs_root = Path(args.docs_root).expanduser().resolve()
+    if not docs_root.exists():
+        print(f"目录不存在: {docs_root}", file=sys.stderr)
+        return 2
+
+    entries: list[dict[str, Any]] = []
+    for sub in sorted(p for p in docs_root.iterdir() if p.is_dir()):
+        index_html = sub / "index.html"
+        json_candidates = sorted(sub.glob("*-full.openapi.json")) or sorted(sub.glob("*.openapi.json"))
+        diff_candidates = [sub / "frontend-sync" / "diff-vs-base.md", sub / "diff-vs-base.md"]
+        if not index_html.exists() and not json_candidates:
+            continue
+        display_name = sub.name
+        version = ""
+        op_count = 0
+        if json_candidates:
+            doc = load_json_file(json_candidates[0])
+            info = doc.get("info") if isinstance(doc.get("info"), dict) else {}
+            display_name = str(info.get("title") or sub.name)
+            version = str(info.get("version") or "")
+            op_count = sum(1 for _ in iter_operations(doc))
+        diff_rel = ""
+        for dc in diff_candidates:
+            if dc.exists():
+                diff_rel = dc.relative_to(docs_root).as_posix()
+                break
+        entries.append(
+            {
+                "project_id": sub.name,
+                "display_name": display_name,
+                "version": version,
+                "ref": args.ref_label or "",
+                "op_count": op_count,
+                "docs_href": index_html.relative_to(docs_root).as_posix() if index_html.exists() else "",
+                "json_href": json_candidates[0].relative_to(docs_root).as_posix() if json_candidates else "",
+                "diff_href": diff_rel,
+            }
+        )
+
+    out_file = Path(args.out).expanduser().resolve() if args.out else docs_root / "index.html"
+    out_file.parent.mkdir(parents=True, exist_ok=True)
+    out_file.write_text(render_portal_html(entries, portal_title=args.title), encoding="utf-8")
+    print(f"Exported docs portal: {out_file} ({len(entries)} project(s))")
+    return 0
+
+
+def cmd_sync_apifox(args: argparse.Namespace) -> int:
+    proj = Path(args.project_dir).resolve() if args.project_dir else None
+    pconf = load_project_config(proj) if proj else {}
+    af_cfg = pconf.get("apifox") if isinstance(pconf.get("apifox"), dict) else {}
+
+    apifox_pid = str(
+        args.apifox_project_id
+        or os.environ.get("APIFOX_PROJECT_ID")
+        or af_cfg.get("project_id")
+        or ""
+    ).strip()
+    token = os.environ.get(args.token_env, "").strip()
+
+    if not apifox_pid:
+        msg = "未配置 Apifox project_id（可在 project.json 的 apifox.project_id 或环境变量 APIFOX_PROJECT_ID 中提供）"
+        if args.skip_if_unconfigured:
+            print(f"[SKIP] sync-apifox: {msg}")
+            return 0
+        print(msg, file=sys.stderr)
+        return 2
+
+    if not token and not args.dry_run:
+        msg = f"未提供环境变量 {args.token_env}，无法调用 Apifox Open API"
+        if args.skip_if_unconfigured:
+            print(f"[SKIP] sync-apifox: {msg}")
+            return 0
+        print(msg, file=sys.stderr)
+        return 2
+
+    if args.openapi_file:
+        openapi_text = Path(args.openapi_file).expanduser().resolve().read_text(encoding="utf-8")
+    elif proj is not None:
+        doc, _, _, meta = _build_full_openapi_doc(
+            proj,
+            ref=(args.ref or "WORKTREE").strip(),
+            repo_root_arg=args.repo_root,
+            version_override=args.version,
+            exclude_deprecated=bool(args.exclude_deprecated),
+        )
+        if doc is None:
+            print("没有可同步的 OpenAPI 接口文档", file=sys.stderr)
+            return 1
+        openapi_text = dump_openapi_json(doc)
+    else:
+        print("必须至少提供 --project-dir 或 --openapi-file", file=sys.stderr)
+        return 2
+
+    folder_id = args.folder_id if args.folder_id is not None else af_cfg.get("target_endpoint_folder_id")
+    branch_id = args.branch_id if args.branch_id is not None else af_cfg.get("target_branch_id")
+    delete_unmatched = (
+        bool(args.delete_unmatched)
+        if args.delete_unmatched is not None
+        else bool(af_cfg.get("delete_unmatched_resources", False))
+    )
+    overwrite = args.overwrite_behavior or str(af_cfg.get("endpoint_overwrite_behavior") or "OVERWRITE_EXISTING")
+    schema_overwrite = str(af_cfg.get("schema_overwrite_behavior") or "OVERWRITE_EXISTING")
+    api_base = args.api_base or str(af_cfg.get("api_base") or "https://api.apifox.com")
+    api_version = str(af_cfg.get("api_version") or "2024-03-28")
+    update_folder = bool(af_cfg.get("update_folder_of_changed_endpoint", True))
+
+    rc, result = sync_apifox_openapi(
+        openapi_text=openapi_text,
+        apifox_project_id=apifox_pid,
+        token=token or "DRY_RUN",
+        api_base=api_base,
+        api_version=api_version,
+        target_endpoint_folder_id=folder_id,
+        target_branch_id=branch_id,
+        endpoint_overwrite_behavior=overwrite,
+        schema_overwrite_behavior=schema_overwrite,
+        update_folder_of_changed_endpoint=update_folder,
+        delete_unmatched_resources=delete_unmatched,
+        dry_run=bool(args.dry_run),
+    )
+    print(dump_openapi_json(result), end="")
+    return rc
 
 
 def render_repo_readme(repo_root: Path) -> None:
@@ -1980,13 +2186,64 @@ def main() -> int:
     p_ef.add_argument("--exclude-deprecated", action="store_true")
     p_ef.add_argument("--out")
 
+    p_as = sub.add_parser("export-agent-sync")
+    p_as.add_argument("--project-dir", required=True)
+    p_as.add_argument("--repo-root")
+    p_as.add_argument("--base")
+    p_as.add_argument("--since")
+    p_as.add_argument("--target", default="WORKTREE")
+    p_as.add_argument("--out-dir")
+
     p_ep = sub.add_parser("export-partner")
     p_ep.add_argument("--project-dir", required=True)
-    p_ep.add_argument("--partner-name", required=True)
+    p_ep.add_argument("--partner-name")
+    p_ep.add_argument("--partner-config")
+    p_ep.add_argument("--all", action="store_true")
+    p_ep.add_argument("--validate-only", action="store_true")
+    p_ep.add_argument("--ref", default="WORKTREE")
+    p_ep.add_argument("--repo-root")
+    p_ep.add_argument("--out-dir")
     p_ep.add_argument("--prefix", action="append", default=[])
     p_ep.add_argument("--tag", action="append", default=[])
     p_ep.add_argument("--paths-file")
     p_ep.add_argument("--include-deprecated", action="store_true")
+
+    p_ed = sub.add_parser("export-docs")
+    p_ed.add_argument("--project-dir")
+    p_ed.add_argument("--openapi-file")
+    p_ed.add_argument("--ref", default="WORKTREE")
+    p_ed.add_argument("--repo-root")
+    p_ed.add_argument("--version")
+    p_ed.add_argument("--exclude-deprecated", action="store_true")
+    p_ed.add_argument("--title")
+    p_ed.add_argument("--ref-label")
+    p_ed.add_argument("--scalar-url", default="https://cdn.jsdelivr.net/npm/@scalar/api-reference")
+    p_ed.add_argument("--embed-js")
+    p_ed.add_argument("--out")
+
+    p_edp = sub.add_parser("export-docs-portal")
+    p_edp.add_argument("--docs-root", required=True)
+    p_edp.add_argument("--title", default="API Contracts 接口文档导航中心")
+    p_edp.add_argument("--ref-label")
+    p_edp.add_argument("--out")
+
+    p_apx = sub.add_parser("sync-apifox")
+    p_apx.add_argument("--project-dir")
+    p_apx.add_argument("--openapi-file")
+    p_apx.add_argument("--ref", default="WORKTREE")
+    p_apx.add_argument("--repo-root")
+    p_apx.add_argument("--version")
+    p_apx.add_argument("--exclude-deprecated", action="store_true")
+    p_apx.add_argument("--apifox-project-id")
+    p_apx.add_argument("--token-env", default="APIFOX_ACCESS_TOKEN")
+    p_apx.add_argument("--api-base")
+    p_apx.add_argument("--folder-id", type=int)
+    p_apx.add_argument("--branch-id", type=int)
+    p_apx.add_argument("--overwrite-behavior")
+    p_apx.add_argument("--delete-unmatched", dest="delete_unmatched", action="store_true", default=None)
+    p_apx.add_argument("--no-delete-unmatched", dest="delete_unmatched", action="store_false")
+    p_apx.add_argument("--dry-run", action="store_true")
+    p_apx.add_argument("--skip-if-unconfigured", action="store_true")
 
     p_rm = sub.add_parser("gen-readme")
     p_rm.add_argument("--project-dir")
@@ -2013,7 +2270,11 @@ def main() -> int:
         "semantic-diff": cmd_semantic_diff,
         "export-batch": cmd_export_batch,
         "export-full": cmd_export_full,
+        "export-agent-sync": cmd_export_agent_sync,
         "export-partner": cmd_export_partner,
+        "export-docs": cmd_export_docs,
+        "export-docs-portal": cmd_export_docs_portal,
+        "sync-apifox": cmd_sync_apifox,
         "gen-readme": cmd_gen_readme,
         "compare-issues": cmd_compare_issues,
     }

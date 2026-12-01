@@ -14,20 +14,24 @@
 └── projects/
     └── <project_id>/                          # 如 uav-operations-control-system
         ├── README.md                          # 【工具自动派生】人类可读的项目入口目录
-        ├── project.json                       # 项目元信息（技术栈、代码源、base_tag、外部底座配置）
+        ├── project.json                       # 项目元信息（技术栈、代码源、base_tag、apifox、外部底座配置）
         ├── modules/                           # 【唯一可编辑维护源】按业务模块稳定归属，不按批次建目录
         │   └── <module>/
         │       └── <semantic-name>.openapi.json
+        ├── partners/                          # 【可选声明式开放清单】按合作方配置显式白名单与脱敏策略
+        │   └── <partner_id>.json
         ├── batches/
         │   └── <major_version>/
         │       └── manifest.json              # 该大版本的 base_tag、代码 commit 及增/改/废弃/下线清单
-        └── exports/                           # 【工具派生，禁手工编辑】不参与维护源重复路径检查
+        └── exports/                           # 【工具派生/忽略提交】不参与维护源重复路径检查
             ├── batches/<major_version>/<project_id>-batch-changes.openapi.json
             ├── full/<version>/<project_id>-full.openapi.json
+            ├── docs/<version>/index.html
+            ├── agent-sync/<ref>/diff-vs-base.md + diff.json + changed-ops.openapi.json + sync-meta.json
             └── partners/<partner_name>/<partner_name>-api.openapi.json + INTEGRATION.md
 ```
 
-### `project.json` 建议字段
+### `project.json` 与 `partners/<partner_id>.json` 建议字段
 
 ```json
 {
@@ -37,6 +41,14 @@
   "source_repo": "git@...:uav-operations-control-system.git",
   "latest_version": "v1.6.3.2",
   "base_tag": "uav-operations-control-system/v1.6.3.1",
+  "apifox": {
+    "project_id": "填写 Apifox 项目数字 ID（可留空由 CI 变量覆盖）",
+    "api_base": "https://api.apifox.com",
+    "target_endpoint_folder_id": 0,
+    "endpoint_overwrite_behavior": "OVERWRITE_EXISTING",
+    "update_folder_of_changed_endpoint": true,
+    "delete_unmatched_resources": false
+  },
   "validation_exceptions": [
     {
       "method": "*",
@@ -89,13 +101,20 @@
 
 ---
 
-## 三、多角色消费与 Apifox 导入 SOP
+## 三、多角色三通道消费与 CI 集成规范
 
 - **后端 / Agent**：优先使用 `openapi_lifecycle.py` 的 `index` → `extract-op` → `upsert-op` / `deprecate-op` 原子工具链编辑单个接口，避免把几百 KiB 整文件塞进上下文；超限时运行 `split` 按业务语义与体积门禁拆分，并严格验证内容守恒。
-- **Apifox 全量建仓 / 全库对齐**：运行 `export-full --project-dir <项目目录> [--ref main|<tag>|WORKTREE]` 无损合并 `modules/` 为单份 `exports/full/<ver>/<project_id>-full.openapi.json`（默认保留 `deprecated: true` 标记，可选 `--exclude-deprecated` 剔除）后一次导入 Apifox。
-- **前端联调**：交付单份 `*-batch-changes.openapi.json`（用于 Apifox）+ `semantic-diff` 生成的“vs 上一版”字段级变更报告。
-- **测试（QA）**：阅读 Apifox 内渲染的固定结构化 Markdown 小节（`业务说明` / `前置依赖` / `参数校验与异常分支`）以及项目 `README.md`。
-- **外部对接方**：运行 `export-partner` 按路径前缀、标签或接口清单裁剪导出独立 OpenAPI JSON（过滤内部接口及默认过滤已废弃接口），并随包输出注入公共底座与鉴权约定的 `INTEGRATION.md`。
+- **通道一 · 给人直观查看全量（UI）**：
+  - 全分支：CI 先过 `validate-project --strict-exceptions`，再运行 `export-full` 与 `export-docs`（自包含单页 `index.html`，内嵌 OpenAPI JSON 且内置 Scalar + 零外网依赖 DOM 回退查看器，可随 `export-docs-portal` 汇总页通过 GitLab Artifacts/Pages 仅向有仓权限的登录成员开放）。
+  - 主干 `main` / 发版 Tag：CI 通过 `sync-apifox`（调用 Apifox Open API，Token 放 CI 变量 `APIFOX_ACCESS_TOKEN`）自动同步全量包到 Apifox 根目录，开发分支禁止覆盖共用 Apifox 主目录。
+- **通道二 · 给前端 AI Agent 边开发边联调**：
+  - 每次分支推送，CI 运行 `export-agent-sync --project-dir <项目> [--base main]` 自动产出 `diff-vs-base.md`（字段级旧→新精确对照）、`diff.json`、`changed-ops.openapi.json`（仅变动接口的几十 KB 切片）与 `sync-meta.json`；
+  - **混合双基线闭环**：前端工程可用 `.contract-sync.json` 记录上次对账 `last_commit`，后端再次推提交时调用 `export-agent-sync --since <last_commit>` 实时只提取本轮净增量，无需每次重读几 MB 全量 JSON。
+- **通道三 · 第三方开放子集**：
+  - 在 `partners/<partner_id>.json` 声明 `allowed_operations`（显式 `METHOD /path` 白名单，默认拒绝）、`servers`、`tag_mapping`、`strip_version_tags` 与 `strip_internal_notes`（在契约描述中用 `<!-- internal:start/end -->` 或 `### 内部备注` / `## 内部说明` 隔离内部信息）；
+  - 开发分支由 `validate-project`（规则码 `PARTNER-001`）核验白名单路径有效性但不外发，合入 `main` 或打 Tag 时运行 `export-partner --all` 统一脱敏产出独立 `<partner>-api.openapi.json` + `INTEGRATION.md`。
+- **测试（QA）**：阅读 Apifox 或静态网页文档内渲染的结构化 Markdown 小节（`业务说明` / `前置依赖` / `参数校验与异常分支`）以及项目 `README.md`。
+- **CI 自包含推荐**：把 `scripts/` 下的纯 Python 标准库脚本锁定版本同步一份到契约仓（如 `tools/openapi/`），并将 `projects/*/exports/` 加入 `.gitignore`，不把 3+ MiB 合并产物回写进 Git 分支。
 
 ### Apifox 导入硬性纪律（已实测验证）
 

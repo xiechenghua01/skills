@@ -4,10 +4,13 @@
 from __future__ import annotations
 
 import copy
+import http.server
 import json
+import os
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -21,11 +24,15 @@ sys.path.insert(0, str(SCRIPTS))
 import openapi_lifecycle as lc  # noqa: E402
 
 
-def run_tool(script: str, *args: str) -> subprocess.CompletedProcess:
+def run_tool(script: str, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+    merged_env = os.environ.copy()
+    if env:
+        merged_env.update(env)
     return subprocess.run(
         [sys.executable, str(SCRIPTS / script), *args],
         capture_output=True,
         text=True,
+        env=merged_env,
     )
 
 
@@ -1074,6 +1081,333 @@ class LifecycleAndValidationTests(unittest.TestCase):
             self.assertTrue(ing_data["duplicates"][0]["primary_tag_conflict"])
             self.assertTrue(ing_data["existing_project_collisions"][0]["primary_tag_conflict"])
             self.assertEqual(ing_data["controller_prefix_conflicts"][0]["prefix"], "/user")
+
+    def test_agent_sync_declarative_partner_docs_and_apifox(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "contracts"
+            self.assertEqual(
+                run_tool(
+                    "openapi_lifecycle.py",
+                    "init-project",
+                    "--repo-root",
+                    str(repo),
+                    "--project-id",
+                    "flight-portal",
+                    "--display-name",
+                    "飞行门户服务",
+                    "--latest-version",
+                    "v1.0.0",
+                ).returncode,
+                0,
+            )
+            proj = repo / "projects" / "flight-portal"
+
+            # Baseline commit on main with 2 endpoints: /plan/submit and /plan/detail
+            base_submit_op = make_min_op("提交飞行计划", "飞行计划/申报", ["v1.0.0"])
+            base_submit_op["requestBody"] = {
+                "required": True,
+                "content": {
+                    "application/json": {
+                        "schema": {
+                            "type": "object",
+                            "required": ["planName"],
+                            "properties": {
+                                "planName": {"type": "string", "description": "飞行计划名称", "example": "A1"},
+                                "mode": {"type": "integer", "description": "申报模式枚举", "enum": [1, 2], "example": 1},
+                            },
+                        },
+                        "example": {"planName": "A1", "mode": 1},
+                    }
+                },
+            }
+            base_submit_op["description"] = (
+                "### 业务说明\n提交航前申请 <!-- internal:start -->内部表 t_plan_secret<!-- internal:end -->。\n\n"
+                "### 内部备注\n仅内部网关透传 x-internal-id。\n\n"
+                "### 参数校验与异常分支\n- 40001: 名称不能为空\n"
+            )
+            base_detail_op = make_min_op("查询计划详情", "飞行计划/查询", ["v1.0.0"])
+            base_detail_op["parameters"] = [
+                {
+                    "name": "planId",
+                    "in": "query",
+                    "required": False,
+                    "description": "飞行计划编号",
+                    "example": "P100",
+                    "schema": {"type": "string"},
+                }
+            ]
+            # Deliberately include '</script>' inside unchanged endpoint description to test HTML safety!
+            base_internal_op = make_min_op("内部同步任务", "飞行计划/内部运维", ["v1.0.0"])
+            base_internal_op["description"] += "\n处理 </script> 字符不破页。"
+
+            (proj / "modules" / "plan" / "plan-ops.openapi.json").parent.mkdir(parents=True, exist_ok=True)
+            (proj / "modules" / "plan" / "plan-ops.openapi.json").write_text(
+                lc.dump_openapi_json(
+                    lc.build_openapi_wrapper(
+                        {},
+                        "计划模块",
+                        "计划接口",
+                        "v1.0.0",
+                        {
+                            "/plan/submit": {"post": base_submit_op},
+                            "/plan/detail": {"get": base_detail_op},
+                            "/plan/internalSync": {"post": base_internal_op},
+                        },
+                    )
+                ),
+                encoding="utf-8",
+            )
+            (proj / "partners").mkdir(exist_ok=True)
+            partner_cfg = {
+                "partner_id": "partner-alpha",
+                "display_name": "Alpha 合作方",
+                "description": "仅开放 Alpha 所需的申报和详情接口。",
+                "allowed_operations": ["POST /plan/submit", "GET /plan/detail"],
+                "exclude_deprecated": True,
+                "strip_version_tags": True,
+                "strip_internal_notes": True,
+                "tag_mapping": {"飞行计划/申报": "外部申报", "飞行计划/查询": "外部查询"},
+                "servers": [{"url": "https://open.example.test", "description": "沙箱环境"}],
+                "staging_url": "https://open-staging.example.test",
+                "prod_url": "https://open.example.test",
+            }
+            (proj / "partners" / "partner-alpha.json").write_text(
+                lc.dump_openapi_json(partner_cfg), encoding="utf-8"
+            )
+
+            subprocess.run(["git", "-C", str(repo), "init", "-b", "main"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo), "config", "user.name", "Tester"], check=True)
+            subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@example.local"], check=True)
+            subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "-m", "main baseline"], check=True, capture_output=True)
+            base_sha = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+
+            # Feature branch: Round 1 changes /plan/submit (field enum + desc) and adds /plan/cancel
+            subprocess.run(["git", "-C", str(repo), "checkout", "-b", "feat/v1.1.0"], check=True, capture_output=True)
+            r1_doc = lc.load_json_file(proj / "modules" / "plan" / "plan-ops.openapi.json")
+            r1_submit = r1_doc["paths"]["/plan/submit"]["post"]
+            r1_submit["tags"] = ["飞行计划/申报", "v1.1.0"]
+            r1_submit["requestBody"]["content"]["application/json"]["schema"]["properties"]["mode"]["enum"] = [1, 2, 3]
+            r1_submit["requestBody"]["content"]["application/json"]["schema"]["properties"]["mode"]["description"] = "申报模式（1常规 2加急 3补报）"
+            r1_doc["paths"]["/plan/cancel"] = {"post": make_min_op("取消飞行计划", "飞行计划/申报", ["v1.1.0"])}
+            (proj / "modules" / "plan" / "plan-ops.openapi.json").write_text(lc.dump_openapi_json(r1_doc), encoding="utf-8")
+            subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "-m", "round 1"], check=True, capture_output=True)
+            round1_sha = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+
+            # Feature branch: Round 2 modifies /plan/detail query param required + description + response ok msg explanation
+            r2_doc = lc.load_json_file(proj / "modules" / "plan" / "plan-ops.openapi.json")
+            r2_detail = r2_doc["paths"]["/plan/detail"]["get"]
+            r2_detail["tags"] = ["飞行计划/查询", "v1.1.0"]
+            r2_detail["parameters"][0]["required"] = True
+            r2_detail["parameters"][0]["description"] = "飞行计划唯一编号"
+            r2_detail["responses"]["200"]["content"]["application/json"]["schema"]["properties"]["data"]["properties"]["total"]["description"] = "匹配记录总条数（包含历史归档）"
+            (proj / "modules" / "plan" / "plan-ops.openapi.json").write_text(lc.dump_openapi_json(r2_doc), encoding="utf-8")
+
+            # 1) Verify export-agent-sync with --base main AND --since round1_sha
+            sync_proc = run_tool(
+                "openapi_lifecycle.py",
+                "export-agent-sync",
+                "--project-dir",
+                str(proj),
+                "--base",
+                "main",
+                "--since",
+                round1_sha,
+            )
+            self.assertEqual(sync_proc.returncode, 0, sync_proc.stdout + sync_proc.stderr)
+            sync_dir = proj / "exports" / "agent-sync" / "worktree"
+            diff_vs_base = (sync_dir / "diff-vs-base.md").read_text(encoding="utf-8")
+            # Must contain exact old -> new details!
+            self.assertIn("enum: [1,2] -> [1,2,3]", diff_vs_base)
+            self.assertIn("description: '申报模式枚举' -> '申报模式（1常规 2加急 3补报）'", diff_vs_base)
+            self.assertIn("required: false -> true", diff_vs_base)
+            self.assertIn("'匹配记录总条数' -> '匹配记录总条数（包含历史归档）'", diff_vs_base)
+            self.assertIn("POST /plan/cancel", diff_vs_base)
+
+            changed_slice = json.loads((sync_dir / "changed-ops.openapi.json").read_text(encoding="utf-8"))
+            self.assertEqual(set(changed_slice["paths"]), {"/plan/submit", "/plan/detail", "/plan/cancel"})
+            self.assertNotIn("/plan/internalSync", changed_slice["paths"])
+
+            since_md = (sync_dir / "diff-since.md").read_text(encoding="utf-8")
+            self.assertIn("GET /plan/detail", since_md)
+            self.assertNotIn("POST /plan/cancel", since_md)
+            since_slice = json.loads((sync_dir / "since-changed-ops.openapi.json").read_text(encoding="utf-8"))
+            self.assertEqual(set(since_slice["paths"]), {"/plan/detail"})
+
+            meta = json.loads((sync_dir / "sync-meta.json").read_text(encoding="utf-8"))
+            self.assertEqual(meta["base_commit"], base_sha)
+            self.assertEqual(meta["since_commit"], round1_sha)
+            self.assertEqual(meta["counts_since"]["modified"], 1)
+
+            # 2) Verify declarative partner validation & sanitized export
+            vp_ok = run_tool("openapi_lifecycle.py", "validate-project", "--project-dir", str(proj))
+            self.assertEqual(vp_ok.returncode, 0, vp_ok.stdout + vp_ok.stderr)
+
+            ep_all = run_tool("openapi_lifecycle.py", "export-partner", "--project-dir", str(proj), "--all")
+            self.assertEqual(ep_all.returncode, 0, ep_all.stdout + ep_all.stderr)
+            p_doc = json.loads((proj / "exports" / "partners" / "partner-alpha" / "partner-alpha-api.openapi.json").read_text(encoding="utf-8"))
+            self.assertEqual(set(p_doc["paths"]), {"/plan/submit", "/plan/detail"})
+            # Must NOT leak internal endpoint sharing /plan prefix, internal notes, or v1.x tags
+            self.assertNotIn("/plan/internalSync", p_doc["paths"])
+            sub_desc = p_doc["paths"]["/plan/submit"]["post"]["description"]
+            self.assertNotIn("t_plan_secret", sub_desc)
+            self.assertNotIn("x-internal-id", sub_desc)
+            self.assertIn("40001", sub_desc)
+            self.assertEqual(p_doc["paths"]["/plan/submit"]["post"]["tags"], ["外部申报"])
+            self.assertEqual(p_doc["servers"][0]["url"], "https://open.example.test")
+
+            # Broken partner whitelist must be caught by validate-project with PARTNER-001
+            bad_partner = dict(partner_cfg, allowed_operations=["POST /plan/missing"])
+            (proj / "partners" / "partner-broken.json").write_text(lc.dump_openapi_json(bad_partner), encoding="utf-8")
+            vp_bad = run_tool("openapi_lifecycle.py", "validate-project", "--project-dir", str(proj))
+            self.assertEqual(vp_bad.returncode, 1)
+            self.assertIn("PARTNER-001", vp_bad.stdout)
+            (proj / "partners" / "partner-broken.json").unlink()
+
+            # 3) Verify self-contained static docs HTML & portal generation (including </script> XSS protection)
+            docs_dir = Path(tmp) / "public"
+            ed_proc = run_tool(
+                "openapi_lifecycle.py",
+                "export-docs",
+                "--project-dir",
+                str(proj),
+                "--ref-label",
+                "feat/v1.1.0",
+                "--out",
+                str(docs_dir / "flight-portal" / "index.html"),
+            )
+            self.assertEqual(ed_proc.returncode, 0, ed_proc.stdout + ed_proc.stderr)
+            html_out = (docs_dir / "flight-portal" / "index.html").read_text(encoding="utf-8")
+            self.assertIn("Scalar.createApiReference", html_out)
+            self.assertIn("__bootFallback", html_out)
+            # Raw '</script>' inside embedded JSON must be escaped so HTML parser cannot prematurely close script tag
+            self.assertNotIn("处理 </script>", html_out)
+            self.assertIn("\\u003c/script>", html_out)
+
+            # Copy full json + diff into public/flight-portal to verify portal indexing
+            ef_pub = run_tool(
+                "openapi_lifecycle.py",
+                "export-full",
+                "--project-dir",
+                str(proj),
+                "--out",
+                str(docs_dir / "flight-portal" / "flight-portal-full.openapi.json"),
+            )
+            self.assertEqual(ef_pub.returncode, 0, ef_pub.stdout + ef_pub.stderr)
+            (docs_dir / "flight-portal" / "diff-vs-base.md").write_text(diff_vs_base, encoding="utf-8")
+            ep_portal = run_tool(
+                "openapi_lifecycle.py",
+                "export-docs-portal",
+                "--docs-root",
+                str(docs_dir),
+                "--ref-label",
+                "feat/v1.1.0",
+            )
+            self.assertEqual(ep_portal.returncode, 0, ep_portal.stdout + ep_portal.stderr)
+            portal_html = (docs_dir / "index.html").read_text(encoding="utf-8")
+            self.assertIn("飞行门户服务", portal_html)
+            self.assertIn("flight-portal/index.html", portal_html)
+            self.assertIn("flight-portal/flight-portal-full.openapi.json", portal_html)
+            self.assertIn("flight-portal/diff-vs-base.md", portal_html)
+
+            # 4) Verify sync-apifox (--skip-if-unconfigured, --dry-run, and live mock HTTP POST)
+            skip_proc = run_tool("openapi_lifecycle.py", "sync-apifox", "--project-dir", str(proj), "--skip-if-unconfigured")
+            self.assertEqual(skip_proc.returncode, 0, skip_proc.stdout + skip_proc.stderr)
+            self.assertIn("[SKIP]", skip_proc.stdout)
+
+            captured: list[dict[str, object]] = []
+
+            class MockApifoxHandler(http.server.BaseHTTPRequestHandler):
+                def do_POST(self):  # noqa: N802
+                    length = int(self.headers.get("Content-Length", "0"))
+                    body = json.loads(self.rfile.read(length).decode("utf-8"))
+                    if self.headers.get("Authorization") == "Bearer bad-token":
+                        self.send_response(401)
+                        self.end_headers()
+                        self.wfile.write(b'{"error":"unauthorized"}')
+                        return
+                    captured.append(
+                        {
+                            "path": self.path,
+                            "auth": self.headers.get("Authorization"),
+                            "ver": self.headers.get("X-Apifox-Api-Version"),
+                            "body": body,
+                        }
+                    )
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(b'{"success":true,"data":{"counters":{"endpointCreated":4}}}')
+
+                def log_message(self, format, *args):  # noqa: A002
+                    return
+
+            server = http.server.HTTPServer(("127.0.0.1", 0), MockApifoxHandler)
+            t = threading.Thread(target=server.serve_forever, daemon=True)
+            t.start()
+            try:
+                port = server.server_address[1]
+                dry_proc = run_tool(
+                    "openapi_lifecycle.py",
+                    "sync-apifox",
+                    "--project-dir",
+                    str(proj),
+                    "--apifox-project-id",
+                    "98765",
+                    "--folder-id",
+                    "42",
+                    "--api-base",
+                    f"http://127.0.0.1:{port}",
+                    "--dry-run",
+                )
+                self.assertEqual(dry_proc.returncode, 0, dry_proc.stdout + dry_proc.stderr)
+                dry_json = json.loads(dry_proc.stdout)
+                self.assertTrue(dry_json["dry_run"])
+                self.assertEqual(dry_json["options"]["targetEndpointFolderId"], 42)
+                self.assertEqual(captured, [])
+
+                live_proc = run_tool(
+                    "openapi_lifecycle.py",
+                    "sync-apifox",
+                    "--project-dir",
+                    str(proj),
+                    "--apifox-project-id",
+                    "98765",
+                    "--folder-id",
+                    "42",
+                    "--api-base",
+                    f"http://127.0.0.1:{port}",
+                    env={"APIFOX_ACCESS_TOKEN": "tok-abc-123"},
+                )
+                self.assertEqual(live_proc.returncode, 0, live_proc.stdout + live_proc.stderr)
+                self.assertEqual(len(captured), 1)
+                self.assertEqual(captured[0]["path"], "/v1/projects/98765/import-openapi?locale=zh-CN")
+                self.assertEqual(captured[0]["auth"], "Bearer tok-abc-123")
+                self.assertEqual(captured[0]["ver"], "2024-03-28")
+                sent_body = captured[0]["body"]
+                assert isinstance(sent_body, dict)
+                self.assertEqual(sent_body["options"]["endpointOverwriteBehavior"], "OVERWRITE_EXISTING")
+                self.assertFalse(sent_body["options"]["deleteUnmatchedResources"])
+                parsed_input = json.loads(sent_body["input"])
+                self.assertEqual(len(parsed_input["paths"]), 4)
+
+                fail_proc = run_tool(
+                    "openapi_lifecycle.py",
+                    "sync-apifox",
+                    "--project-dir",
+                    str(proj),
+                    "--apifox-project-id",
+                    "98765",
+                    "--api-base",
+                    f"http://127.0.0.1:{port}",
+                    env={"APIFOX_ACCESS_TOKEN": "bad-token"},
+                )
+                self.assertEqual(fail_proc.returncode, 1)
+                self.assertIn("401", fail_proc.stdout)
+            finally:
+                server.shutdown()
+                server.server_close()
 
 
 if __name__ == "__main__":

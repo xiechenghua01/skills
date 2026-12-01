@@ -141,6 +141,15 @@
 
 ---
 
+## 16. 第三方白名单漏控、内部备注外泄与静态 HTML 嵌入风险
+
+**病征**：① 用 `--prefix` 给第三方筛选导出接口时，未来新增同前缀内部管理接口会被顺带暴露；② `operation.description` 里的内部排障或表名备注原样导给第三方；③ 第三方 JSON 直接写入 `servers` 时撞上内部维护源的 `SRV-001` 校验；④ 在内网 GitLab Artifacts 浏览器或本地双击查看静态文档页时，相对路径 `fetch('./openapi.json')` 触发跨域/鉴权失败，或接口注释里出现 `</script>` 提前闭合 `<script id="openapi-spec">` 标签，或外网 CDN 不可达导致白屏。
+**防复发**：
+- 第三方接入统一走 `partners/<partner_id>.json` **显式 `allowed_operations` 白名单**（默认拒绝，由 `validate-project` 按 `PARTNER-001` 检查路径有效性），并用 `<!-- internal:start/end -->` 与 `### 内部备注`/`## 内部说明` 在导出时自动剥离；内部契约仍保持 `servers: []`，仅在三脚本校验通过后向第三方交付包注入外部 `servers`。
+- `export-docs` 生成自包含单页 HTML：将 OpenAPI JSON `<` 转义为 `\u003c` 后内联嵌入页面（无需二次 `fetch`），并内置 Scalar + 零依赖原生 DOM 回退视图，内网隔离或断网也能正常查接口。
+
+---
+
 ## 冻结决策（别再翻案）
 
 这三条被质疑过多次，结论已定，不要再改：

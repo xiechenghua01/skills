@@ -2,9 +2,9 @@
 name: write-openapi-json
 display_name_zh: 编写接口契约
 display_name_en: Write OpenAPI JSON
-description: "按指定范围从真实代码生成、修订、审阅与治理可导入 Apifox 的 OpenAPI 3.1 JSON：全内联不写 $ref、只写 200 响应并提取校验异常与前置依赖；支持单接口原子读写、96 KiB 语义拆分守恒、大版本累积 tags、deprecated 软废弃、Git 跨文件语义 Diff、单份批次导出与外部对接包生成。编写或校准 OpenAPI、拆大文件、做版本变更对比或导出 Apifox/对接包时使用。"
-description_en: "Generate, revise, review, and govern Apifox-importable OpenAPI 3.1 JSON from real code: inline schemas with no $ref, 200 responses only, Chinese field descriptions and examples, plus validation error and prerequisite notes. Supports atomic single-operation edits, semantic module splitting, cumulative release tags, soft deprecation, cross-file Git semantic diffs, merged batch exports, partner integration bundles, and derived project catalogs."
-version: v20261130
+description: "按指定范围从真实代码生成、修订、审阅与治理可导入 Apifox 的 OpenAPI 3.1 JSON：全内联不写 $ref、只写 200 响应并提取校验异常与前置依赖；支持单接口原子读写、96 KiB 语义拆分守恒、大版本累积 tags、精确前后语义 Diff、前端 Agent 联调切片、静态网页文档、声明式脱敏外部包与 Apifox 自动同步。"
+description_en: "Generate, revise, review, and govern Apifox-importable OpenAPI 3.1 JSON from real code: inline schemas with no $ref, 200 responses only, Chinese field descriptions and examples, plus validation error and prerequisite notes. Supports atomic single-operation edits, semantic splitting, cumulative release tags, field-level semantic diffs, frontend Agent sync bundles, standalone static HTML docs, sanitized partner bundles, and Apifox API sync."
+version: v20261201
 ---
 
 # 编写接口契约
@@ -18,7 +18,7 @@ version: v20261130
 | 新建契约文件、补一批接口、按代码整理接口文档 | 生成 | [generate.md](generate.md) |
 | 改已有契约字段/说明/schema/路径、查缺补漏、标废弃、拆分迁移 | 编辑 | [edit.md](edit.md) |
 | 只审阅、先出问题清单、别动文件 | 编辑 · 诊断 | [edit.md](edit.md) |
-| 存量接管、大版本打包、全量合并导出、跨版本语义对比、外部对接导出、入口目录生成 | 生命周期治理 | [references/repo-layout.md](references/repo-layout.md) + `scripts/openapi_lifecycle.py`（含 `init-project` / `ingest-check` / `validate-project` / `export-full` / `retag-batch` / `release-batch` / `remove-op`） |
+| 存量接管、大版本打包、全量/静态页导出、前端 Agent 联调切片、语义对比、脱敏外部包、Apifox 同步 | 生命周期治理 | [references/repo-layout.md](references/repo-layout.md) + `scripts/openapi_lifecycle.py`（含 `init-project` / `ingest-check` / `validate-project` / `export-full` / `export-agent-sync` / `export-docs` / `export-partner` / `sync-apifox`） |
 | 判断不出 | 先问一句：新建，还是在已有契约上修订/发版 | — |
 
 ## 硬约束
@@ -38,7 +38,7 @@ version: v20261130
 |---|---|
 | 生成 | 范围清单已锁定（先查全局 `index` 防重复/防跨目录拆控制器 + 剔除出站调用）→ 按项目技术栈追到响应构造与异常分支 → 建字段清单并写完对账 → 三脚本（或 `validate-project`）无未豁免错误 |
 | 编辑 / 治理 | 改前基线已记录（`audit`/`index`，接管前跑 `ingest-check`）→ 原子写回（默认锁定原文件与 `tags[0]`）或只改命中范围 → `compare-issues` 无净新增错误、无 `[CTRL-001]` 分裂 → 拆分/纠偏 100% 守恒 |
-| 交付 | 正式发版跑 `release-batch` 转 `released`；Apifox 导单份增量包（`export-batch`）或整项目全量合并包（`export-full`，选模块**根目录**）；外部导出裁剪 JSON + `INTEGRATION.md`；派生项目与总索引 `README.md` 与语义变更单 |
+| 交付 | 正式发版跑 `release-batch` 转 `released`；面向人浏览用 `export-docs`（静态网页）与 `main` `sync-apifox`；面向前端 Agent 联调导 `export-agent-sync`（精确前后 Diff + 几十 KB 变动切片）；外部对接用 `partners/*.json` 显式白名单脱敏导出；并派生项目 `README.md` |
 
 ## 不可退让的红线
 
