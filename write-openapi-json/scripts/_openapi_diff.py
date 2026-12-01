@@ -18,6 +18,7 @@ from typing import Any
 from _openapi_common import (
     build_openapi_wrapper,
     dump_openapi_json,
+    format_apifox_status_label,
     index_project_operations,
     primary_business_tag,
 )
@@ -151,6 +152,14 @@ def diff_operation_details(
         changes.append(f"summary: {_short_val(ov)} -> {_short_val(nv)}")
         field_diffs.append({"scope": "meta", "field": "summary", "action": "modified", "changes": {"summary": {"old": ov, "new": nv}}})
 
+    for meta_key, meta_label in (("x-apifox-status", "状态"), ("x-apifox-maintainer", "责任人")):
+        ov, nv = old_op.get(meta_key), new_op.get(meta_key)
+        if ov != nv:
+            disp_o = format_apifox_status_label(ov) if meta_key == "x-apifox-status" and ov else ov
+            disp_n = format_apifox_status_label(nv) if meta_key == "x-apifox-status" and nv else nv
+            changes.append(f"{meta_label}: {_short_val(disp_o)} -> {_short_val(disp_n)}")
+            field_diffs.append({"scope": "meta", "field": meta_key, "action": "modified", "changes": {meta_key: {"old": ov, "new": nv}}})
+
     if old_op.get("description") != new_op.get("description"):
         old_d = str(old_op.get("description") or "")
         new_d = str(new_op.get("description") or "")
@@ -255,6 +264,17 @@ def diff_operation_fields(old_op: dict[str, Any], new_op: dict[str, Any]) -> lis
     return changes
 
 
+def _op_collab_meta(op: dict[str, Any]) -> dict[str, str]:
+    meta: dict[str, str] = {}
+    st = op.get("x-apifox-status")
+    maint = op.get("x-apifox-maintainer")
+    if isinstance(st, str) and st.strip():
+        meta["status"] = st.strip()
+    if isinstance(maint, str) and maint.strip():
+        meta["maintainer"] = maint.strip()
+    return meta
+
+
 def compute_semantic_diff(
     base_idx: dict[tuple[str, str], dict[str, Any]],
     target_idx: dict[tuple[str, str], dict[str, Any]],
@@ -274,6 +294,7 @@ def compute_semantic_diff(
                 "summary": op.get("summary", ""),
                 "folder": primary_business_tag(op),
                 "tags": list(op.get("tags") or []),
+                **_op_collab_meta(op),
             }
         )
     for k in sorted(set(base_idx) - set(target_idx)):
@@ -284,6 +305,7 @@ def compute_semantic_diff(
                 "path": k[1],
                 "summary": op.get("summary", ""),
                 "folder": primary_business_tag(op),
+                **_op_collab_meta(op),
             }
         )
     for k in sorted(set(base_idx) & set(target_idx)):
@@ -305,6 +327,7 @@ def compute_semantic_diff(
                 "summary": new_op.get("summary", ""),
                 "folder": primary_business_tag(new_op),
                 "change_scope": scope,
+                **_op_collab_meta(new_op),
                 "changes": field_changes,
                 "field_diffs": field_diffs,
             }
@@ -313,7 +336,7 @@ def compute_semantic_diff(
             else:
                 modified.append(item)
         elif new_op.get("deprecated", False):
-            existing_deprecated.append({"method": k[0], "path": k[1], "summary": new_op.get("summary", "")})
+            existing_deprecated.append({"method": k[0], "path": k[1], "summary": new_op.get("summary", ""), **_op_collab_meta(new_op)})
 
     return {
         "base": base_ref,
@@ -328,6 +351,15 @@ def compute_semantic_diff(
         "removed": removed,
         "still_deprecated": existing_deprecated,
     }
+
+
+def _format_collab_suffix(item: dict[str, Any]) -> str:
+    parts: list[str] = []
+    if item.get("status"):
+        parts.append(f"状态：{format_apifox_status_label(item['status'])}")
+    if item.get("maintainer"):
+        parts.append(f"责任人：{item['maintainer']}")
+    return f" · {' | '.join(parts)}" if parts else ""
 
 
 def render_semantic_diff_markdown(diff_data: dict[str, Any], title_prefix: str = "跨版本语义变更报告") -> str:
@@ -348,14 +380,16 @@ def render_semantic_diff_markdown(diff_data: dict[str, Any], title_prefix: str =
         "## 1. 新增接口",
     ]
     for item in added:
-        lines.append(f"- `{item['method']} {item['path']}` — {item['summary']}（目录：`{item['folder']}`）")
+        lines.append(f"- `{item['method']} {item['path']}` — {item['summary']}（目录：`{item['folder']}`{_format_collab_suffix(item)}）")
     if not added:
         lines.append("- （无）")
 
     lines += ["", "## 2. 更新接口（参数/返回值/字段解释前后对比）"]
     for item in modified:
-        badge = " [仅标签变更]" if item.get("change_scope") == "tags_or_meta_only" else ""
-        lines.append(f"- `{item['method']} {item['path']}` — {item['summary']}{badge}")
+        badge = " [仅标签/元信息]" if item.get("change_scope") == "tags_or_meta_only" else ""
+        collab = _format_collab_suffix(item)
+        collab_wrap = f"（{collab.lstrip(' · ')}）" if collab else ""
+        lines.append(f"- `{item['method']} {item['path']}` — {item['summary']}{collab_wrap}{badge}")
         for ch in item["changes"]:
             lines.append(f"  - {ch}")
     if not modified:
@@ -363,7 +397,9 @@ def render_semantic_diff_markdown(diff_data: dict[str, Any], title_prefix: str =
 
     lines += ["", "## 3. 本次标记废弃（deprecated: true）"]
     for item in newly_deprecated:
-        lines.append(f"- `{item['method']} {item['path']}` — {item['summary']}")
+        collab = _format_collab_suffix(item)
+        collab_wrap = f"（{collab.lstrip(' · ')}）" if collab else ""
+        lines.append(f"- `{item['method']} {item['path']}` — {item['summary']}{collab_wrap}")
         for ch in item["changes"]:
             lines.append(f"  - {ch}")
     if not newly_deprecated:
@@ -378,7 +414,9 @@ def render_semantic_diff_markdown(diff_data: dict[str, Any], title_prefix: str =
     if existing_deprecated:
         lines += ["", "## 5. 存量仍处于废弃状态接口（提醒人工确认是否可退场）"]
         for item in existing_deprecated:
-            lines.append(f"- `{item['method']} {item['path']}` — {item['summary']}")
+            collab = _format_collab_suffix(item)
+            collab_wrap = f"（{collab.lstrip(' · ')}）" if collab else ""
+            lines.append(f"- `{item['method']} {item['path']}` — {item['summary']}{collab_wrap}")
 
     return "\n".join(lines) + "\n"
 

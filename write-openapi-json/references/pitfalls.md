@@ -158,6 +158,16 @@
 
 ---
 
+## 18. Git 契约缺失 `x-apifox-status`/`x-apifox-maintainer` 被 CI 全量覆盖重置，或外泄内部成员姓名
+
+**病征**：① 在 Apifox 界面手动改好了「测试中」和「责任人」，但下一次 CI 以 `OVERWRITE_EXISTING` 覆盖导入后状态和责任人被重置；② 若直接把 `x-apifox-status` / `x-apifox-maintainer` 写进契约却不做白名单清洗，既会被旧门禁 `OP-002` 拦截，又会把内部人员昵称和过程状态透传进对外开放包。
+**根因**：生命周期元信息与契约正文不在同一个事实源（路线 A 应由 Git 统一维护），且脚本早期未将 `x-apifox-*` 纳入受控校验与脱敏范围。
+**防复发**：
+- 维护源单接口统一维护 `x-apifox-status`（严格限定 7 个枚举，与 `deprecated` 一致，`OP-009`）与 `x-apifox-maintainer`（`OP-010`）；新增接口从本机 `~/.config/write-openapi-json/profile.json` 读取个人默认责任人，修订老接口默认保留原责任人，正式发版 `release-batch` 自动流转为 `released`。
+- `export-partner` 强制递归剥离所有 `x-apifox-*` 与 `x-run-in-apifox`，确保对外零泄密。
+
+---
+
 ## 冻结决策（别再翻案）
 
 这三条被质疑过多次，结论已定，不要再改：

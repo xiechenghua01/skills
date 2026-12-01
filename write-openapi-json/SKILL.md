@@ -18,7 +18,7 @@ version: v20261201
 | 新建契约文件、补一批接口、按代码整理接口文档 | 生成 | [generate.md](generate.md) |
 | 改已有契约字段/说明/schema/路径、查缺补漏、标废弃、拆分迁移 | 编辑 | [edit.md](edit.md) |
 | 只审阅、先出问题清单、别动文件 | 编辑 · 诊断 | [edit.md](edit.md) |
-| 存量接管、大版本打包、全量/静态页导出、前端 Agent 联调切片、语义对比、脱敏外部包、Apifox 同步 | 生命周期治理 | [references/repo-layout.md](references/repo-layout.md) + `scripts/openapi_lifecycle.py`（含 `init-project` / `ingest-check` / `validate-project` / `export-full` / `export-agent-sync` / `export-docs` / `export-partner` / `sync-apifox`） |
+| 存量接管、大版本打包、全量/静态页导出、前端 Agent 联调切片、语义对比、脱敏外部包、Apifox 同步、责任人档案与源码回填 | 生命周期治理 | [references/repo-layout.md](references/repo-layout.md) + `scripts/openapi_lifecycle.py`（含 `init-project` / `ingest-check` / `validate-project` / `maintainer-profile` / `backfill-meta` / `export-full` / `export-agent-sync` / `export-docs` / `export-partner` / `sync-apifox`） |
 | 判断不出 | 先问一句：新建，还是在已有契约上修订/发版 | — |
 
 ## 硬约束
@@ -31,6 +31,9 @@ version: v20261201
 4. **单接口原子读写优先**：面对已有大文件（或维护源模块）时，优先用 `scripts/openapi_lifecycle.py` 的 `index` → `extract-op` → `upsert-op` / `deprecate-op` 做小窗口原子编辑，不直接裸手改写几百 KiB 全文。
 5. **稳定控制器归属与版本标签纪律**：物理模块目录与 `tags[0]` 永远对齐**稳定控制器/业务资源域**（同控制器可按子能力细分文件与二级 `tags[0]`），**严禁以需求名或版本批次名建顶层模块目录或覆盖老接口 `tags[0]`**（`validate-project`/`audit` 触发 `[CTRL-001]` 硬拦截）；大版本仅在 `tags` 末尾追加版本 tag，日常查缺补漏不加版本 tag（仅写清 commit）；历史误打标签使用 `retag-batch` 守恒纠偏。
 6. **废弃先标 `deprecated: true`**：不直接静默物理删除已发布接口；须先 `deprecate-op` 并补充 `### 废弃说明`，经人工确认老客户端下线后再用 `remove-op` 移除并记入清单。
+7. **多人协作状态与个人默认责任人（`x-apifox-status` / `x-apifox-maintainer`）**：
+   - **首次写契约必查本机责任人默认值**：写/改契约前先运行 `scripts/openapi_lifecycle.py maintainer-profile --require`；若本机尚未持久化默认 `x-apifox-maintainer`（存于 `~/.config/write-openapi-json/profile.json`，不进技能目录或 Git 仓），**立即停下来让用户填写其 Apifox 成员昵称并 `--set` 持久化**，后续自动复用；修订已有接口时保留原接口已有 `x-apifox-maintainer`（避免协作者误抢原作者）。
+   - **生命周期状态白名单（`OP-009`）**：`x-apifox-status` 仅允许 `developing`、`integrating`、`testing`、`released`、`deprecated`、`exception`、`obsolete` 7 个枚举，并与 `deprecated` 布尔值一致；对外 `export-partner` 脱敏包自动剥离全部 `x-apifox-*`。
 
 ## 门禁摘要
 

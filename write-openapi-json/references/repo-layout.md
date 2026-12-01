@@ -41,6 +41,9 @@
   "source_repo": "git@...:uav-operations-control-system.git",
   "latest_version": "v1.6.3.2",
   "base_tag": "uav-operations-control-system/v1.6.3.1",
+  "author_map": {
+    "xiechenghua": "承泽"
+  },
   "apifox": {
     "project_id": "填写 Apifox 项目数字 ID（可留空由 CI 变量覆盖）",
     "api_base": "https://api.apifox.com",
@@ -106,7 +109,7 @@
 
 ## 三、多角色三通道消费与 CI 集成规范
 
-- **后端 / Agent**：优先使用 `openapi_lifecycle.py` 的 `index` → `extract-op` → `upsert-op` / `deprecate-op` 原子工具链编辑单个接口，避免把几百 KiB 整文件塞进上下文；超限时运行 `split` 按业务语义与体积门禁拆分，并严格验证内容守恒。
+- **后端 / Agent**：优先使用 `openapi_lifecycle.py` 的 `maintainer-profile --require` → `index` → `extract-op` → `upsert-op` / `deprecate-op` 原子工具链编辑单个接口；个人默认 `x-apifox-maintainer` 存于本机 `~/.config/write-openapi-json/profile.json`，存量老接口可用 `backfill-meta` 按源码控制器 `git blame` 多数行归属自动补齐；超限时运行 `split` 按业务语义与体积门禁拆分，并严格验证内容守恒。
 - **通道一 · 给人直观查看全量（UI）**：
   - 全分支：CI 先过 `validate-project --strict-exceptions`，再运行 `export-full` 与 `export-docs`（自包含单页 `index.html`，内嵌 OpenAPI JSON 且内置 Scalar + 零外网依赖 DOM 回退查看器，可随 `export-docs-portal` 汇总页通过 GitLab Artifacts/Pages 仅向有仓权限的登录成员开放）。
   - 主干 `main` / 发版 Tag：CI 通过 `sync-apifox`（调用 Apifox Open API，Token 放 CI 变量 `APIFOX_ACCESS_TOKEN`）自动同步全量包到 Apifox 根目录，开发分支禁止覆盖共用 Apifox 主目录。

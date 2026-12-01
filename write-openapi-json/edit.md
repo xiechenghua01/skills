@@ -1,6 +1,6 @@
 # 编辑与生命周期治理链
 
-改已有的契约文件：审、改、标废弃、挪、分片、语义对比与多角色导出。**新增一个 operation 走 [generate.md](generate.md)**（写入独立契约仓时可共用 `scripts/openapi_lifecycle.py upsert-op`）。
+改已有的契约文件：审、改、标废弃、挪、分片、语义对比与多角色导出。**新增一个 operation 走 [generate.md](generate.md)**（写入独立契约仓时可共用 `scripts/openapi_lifecycle.py upsert-op`）。动文件前同样先确认 `openapi_lifecycle.py maintainer-profile --require` 已配置（若未配置先请用户提供 Apifox 成员昵称并用 `--set` 持久化，修订已有接口时脚本默认保留原 `x-apifox-maintainer` 不抢原作者）。
 
 ```text
 判模式 → 查索引与记基线 → 原子提取/修订/标废弃/迁移 → 拆分守恒与净增校验 → 语义比对与导出交付
@@ -87,10 +87,15 @@ python3 <skill 目录>/scripts/openapi_lifecycle.py extract-op \
 python3 <skill 目录>/scripts/openapi_lifecycle.py upsert-op \
   --project-dir <项目目录> --op-file op.json [--batch v1.6.3.2 --base-tag <tag>]
 
-# 3. 废弃与安全下线（先标 deprecated: true，经人工确认老客户端下线后再用 remove-op 移除）
+# 3. 废弃与安全下线（先标 deprecated: true 并同步 x-apifox-status；经人工确认老客户端下线后再 remove-op）
 python3 <skill 目录>/scripts/openapi_lifecycle.py deprecate-op \
   --project-dir <项目目录> --method GET --path /legacy/api \
-  --batch v1.6.3.2 --reason "已由新版 xxx 接口替代"
+  --batch v1.6.3.2 --reason "已由新版 xxx 接口替代" [--status obsolete]
+
+# 4. 存量老接口从源码控制器 git blame 回填责任人与初始状态（先 --dry-run 预览）
+python3 <skill 目录>/scripts/openapi_lifecycle.py backfill-meta \
+  --project-dir <项目目录> --source-repo <源码仓目录> --source-refs HEAD,origin/develop \
+  --default-status released --deprecated-status obsolete --dry-run
 
 python3 <skill 目录>/scripts/openapi_lifecycle.py remove-op \
   --project-dir <项目目录> --method GET --path /legacy/api \

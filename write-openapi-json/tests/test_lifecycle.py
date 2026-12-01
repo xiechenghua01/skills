@@ -26,6 +26,7 @@ import openapi_lifecycle as lc  # noqa: E402
 
 def run_tool(script: str, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
     merged_env = os.environ.copy()
+    merged_env.setdefault("WRITE_OPENAPI_PROFILE", "/tmp/write-openapi-json-test-default-unset.json")
     if env:
         merged_env.update(env)
     return subprocess.run(
@@ -1462,6 +1463,387 @@ class LifecycleAndValidationTests(unittest.TestCase):
             finally:
                 server.shutdown()
                 server.server_close()
+
+    def test_apifox_status_maintainer_validation_profile_and_sanitization(self) -> None:
+        base_doc = json.loads(GOOD_FIXTURE.read_text(encoding="utf-8"))
+        first_path = next(iter(base_doc["paths"]))
+        first_method = next(iter(base_doc["paths"][first_path]))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1) Allowed 7 statuses pass; disallowed (e.g. designing/pending/tested) & mismatches fail OP-009; empty maintainer fails OP-010
+            for st in ("developing", "integrating", "testing", "released", "exception"):
+                d = copy.deepcopy(base_doc)
+                d["paths"][first_path][first_method]["x-apifox-status"] = st
+                d["paths"][first_path][first_method]["x-apifox-maintainer"] = "承泽"
+                fp = Path(tmp) / f"valid-{st}.openapi.json"
+                fp.write_text(lc.dump_openapi_json(d), encoding="utf-8")
+                self.assertEqual(run_tool("validate_openapi.py", str(fp)).returncode, 0)
+
+            for bad_st in ("designing", "pending", "tested", "unknown_state"):
+                d = copy.deepcopy(base_doc)
+                d["paths"][first_path][first_method]["x-apifox-status"] = bad_st
+                fp = Path(tmp) / f"bad-{bad_st}.openapi.json"
+                fp.write_text(lc.dump_openapi_json(d), encoding="utf-8")
+                p = run_tool("validate_openapi.py", str(fp))
+                self.assertEqual(p.returncode, 1)
+                self.assertIn("OP-009", p.stdout)
+
+            # deprecated: true vs released mismatch -> OP-009; deprecated: false vs obsolete -> OP-009
+            dep_bad = copy.deepcopy(base_doc)
+            dep_bad["paths"][first_path][first_method]["deprecated"] = True
+            dep_bad["paths"][first_path][first_method]["description"] = "已废弃：改用新接口。"
+            dep_bad["paths"][first_path][first_method]["x-apifox-status"] = "released"
+            fp_dep_bad = Path(tmp) / "dep-bad.openapi.json"
+            fp_dep_bad.write_text(lc.dump_openapi_json(dep_bad), encoding="utf-8")
+            self.assertIn("OP-009", run_tool("validate_openapi.py", str(fp_dep_bad)).stdout)
+
+            dep_ok = copy.deepcopy(dep_bad)
+            dep_ok["paths"][first_path][first_method]["x-apifox-status"] = "obsolete"
+            fp_dep_ok = Path(tmp) / "dep-ok.openapi.json"
+            fp_dep_ok.write_text(lc.dump_openapi_json(dep_ok), encoding="utf-8")
+            self.assertEqual(run_tool("validate_openapi.py", str(fp_dep_ok)).returncode, 0)
+
+            act_bad = copy.deepcopy(base_doc)
+            act_bad["paths"][first_path][first_method]["x-apifox-status"] = "obsolete"
+            fp_act_bad = Path(tmp) / "act-bad.openapi.json"
+            fp_act_bad.write_text(lc.dump_openapi_json(act_bad), encoding="utf-8")
+            self.assertIn("OP-009", run_tool("validate_openapi.py", str(fp_act_bad)).stdout)
+
+            maint_bad = copy.deepcopy(base_doc)
+            maint_bad["paths"][first_path][first_method]["x-apifox-maintainer"] = "   "
+            fp_maint_bad = Path(tmp) / "maint-bad.openapi.json"
+            fp_maint_bad.write_text(lc.dump_openapi_json(maint_bad), encoding="utf-8")
+            p_mb = run_tool("validate_openapi.py", str(fp_maint_bad))
+            self.assertEqual(p_mb.returncode, 1)
+            self.assertIn("OP-010", p_mb.stdout)
+
+            # 2) Local profile lifecycle + upsert-op preservation + deprecate-op + release-batch + export-partner stripping
+            prof_a = Path(tmp) / "profile-chengze.json"
+            prof_b = Path(tmp) / "profile-xiaomi.json"
+            req_fail = run_tool("openapi_lifecycle.py", "maintainer-profile", "--require", env={"WRITE_OPENAPI_PROFILE": str(prof_a)})
+            self.assertEqual(req_fail.returncode, 1)
+            self.assertEqual(
+                run_tool("openapi_lifecycle.py", "maintainer-profile", "--set", "承泽", "--require", env={"WRITE_OPENAPI_PROFILE": str(prof_a)}).returncode,
+                0,
+            )
+            self.assertEqual(
+                run_tool("openapi_lifecycle.py", "maintainer-profile", "--set", "小米", "--require", env={"WRITE_OPENAPI_PROFILE": str(prof_b)}).returncode,
+                0,
+            )
+
+            repo = Path(tmp) / "contracts"
+            repo.mkdir()
+            self.assertEqual(
+                run_tool(
+                    "openapi_lifecycle.py",
+                    "init-project",
+                    "--repo-root",
+                    str(repo),
+                    "--project-id",
+                    "demo-app",
+                    "--display-name",
+                    "协作测试系统",
+                ).returncode,
+                0,
+            )
+            proj = repo / "projects" / "demo-app"
+
+            # Add first op under 承泽 profile -> auto fills maintainer & developing
+            op1 = make_min_op("查询空域", "空域模块")
+            op1["requestBody"] = {
+                "required": True,
+                "content": {
+                    "application/json": {
+                        "schema": {
+                            "type": "object",
+                            "properties": {"id": {"type": "integer", "description": "编号", "example": 1}},
+                            "required": ["id"],
+                            "x-apifox-orders": ["id"],
+                        },
+                        "example": {"id": 1},
+                    }
+                },
+            }
+            f1 = Path(tmp) / "op1.json"
+            f1.write_text(
+                lc.dump_openapi_json({"target_file": "modules/airspace/airspace.openapi.json", "method": "post", "path": "/airspace/query", "operation": op1}),
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                run_tool(
+                    "openapi_lifecycle.py",
+                    "upsert-op",
+                    "--project-dir",
+                    str(proj),
+                    "--op-file",
+                    str(f1),
+                    "--batch",
+                    "v1.6.3.2",
+                    env={"WRITE_OPENAPI_PROFILE": str(prof_a)},
+                ).returncode,
+                0,
+            )
+            # Small edit by 小米 preserves original maintainer 承泽 and transitions status when requested
+            ext1 = json.loads(run_tool("openapi_lifecycle.py", "extract-op", "--project-dir", str(proj), "--method", "POST", "--path", "/airspace/query").stdout)
+            self.assertEqual(ext1["operation"]["x-apifox-maintainer"], "承泽")
+            self.assertEqual(ext1["operation"]["x-apifox-status"], "developing")
+            ext1["operation"].pop("x-apifox-maintainer", None)
+            ext1["operation"].pop("x-apifox-status", None)
+            f1_edit = Path(tmp) / "op1-edit.json"
+            f1_edit.write_text(lc.dump_openapi_json(ext1), encoding="utf-8")
+            self.assertEqual(
+                run_tool(
+                    "openapi_lifecycle.py",
+                    "upsert-op",
+                    "--project-dir",
+                    str(proj),
+                    "--op-file",
+                    str(f1_edit),
+                    "--status",
+                    "integrating",
+                    env={"WRITE_OPENAPI_PROFILE": str(prof_b)},
+                ).returncode,
+                0,
+            )
+            mod_doc = json.loads((proj / "modules" / "airspace" / "airspace.openapi.json").read_text(encoding="utf-8"))
+            saved_op = mod_doc["paths"]["/airspace/query"]["post"]
+            self.assertEqual(saved_op["x-apifox-maintainer"], "承泽")
+            self.assertEqual(saved_op["x-apifox-status"], "integrating")
+
+            # Export partner strips all x-apifox-* recursively!
+            partner_cfg = {
+                "partner_id": "acme",
+                "display_name": "ACME",
+                "allowed_operations": ["POST /airspace/query"],
+            }
+            (proj / "partners").mkdir(exist_ok=True)
+            (proj / "partners" / "acme.json").write_text(lc.dump_openapi_json(partner_cfg), encoding="utf-8")
+            self.assertEqual(run_tool("openapi_lifecycle.py", "export-partner", "--project-dir", str(proj), "--all").returncode, 0)
+            partner_text = (proj / "exports" / "partners" / "acme" / "acme-api.openapi.json").read_text(encoding="utf-8")
+            self.assertNotIn("x-apifox-", partner_text)
+            self.assertNotIn("承泽", partner_text)
+
+            # Export docs HTML includes Chinese status + maintainer
+            html_out = Path(tmp) / "docs.html"
+            self.assertEqual(run_tool("openapi_lifecycle.py", "export-docs", "--project-dir", str(proj), "--out", str(html_out)).returncode, 0)
+            html_txt = html_out.read_text(encoding="utf-8")
+            self.assertIn("联调中", html_txt)
+            self.assertIn("承泽", html_txt)
+
+            # release-batch promotes integrating -> released, deprecate-op keeps x-apifox-status valid
+            self.assertEqual(
+                run_tool("openapi_lifecycle.py", "release-batch", "--project-dir", str(proj), "--batch", "v1.6.3.2").returncode,
+                0,
+            )
+            mod_after_rel = json.loads((proj / "modules" / "airspace" / "airspace.openapi.json").read_text(encoding="utf-8"))
+            self.assertEqual(mod_after_rel["paths"]["/airspace/query"]["post"]["x-apifox-status"], "released")
+            self.assertEqual(
+                run_tool(
+                    "openapi_lifecycle.py",
+                    "deprecate-op",
+                    "--project-dir",
+                    str(proj),
+                    "--method",
+                    "POST",
+                    "--path",
+                    "/airspace/query",
+                    "--reason",
+                    "已替代",
+                ).returncode,
+                0,
+            )
+            self.assertEqual(run_tool("openapi_lifecycle.py", "validate-project", "--project-dir", str(proj)).returncode, 0)
+
+    def test_backfill_meta_php_git_blame_majority_and_changed_only(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            src_repo = Path(tmp) / "php-src"
+            ctrl_dir = src_repo / "app" / "Controller" / "Demo"
+            ctrl_dir.mkdir(parents=True)
+            subprocess.run(["git", "-C", str(src_repo), "init", "-b", "main"], check=True, capture_output=True)
+
+            demo_php = ctrl_dir / "DemoController.php"
+            # Initial commit by xiechenghua (writes index + dropLegacy)
+            demo_php.write_text(
+                "\n".join(
+                    [
+                        "<?php",
+                        "#[Controller(prefix: '/demo')]",
+                        "class DemoController {",
+                        "    #[GetMapping(path: '')]",
+                        "    public function index() {",
+                        "        $a = 1;",
+                        "        $b = 2;",
+                        "        $c = 3;",
+                        "        return [$a, $b, $c];",
+                        "    }",
+                        "    #[DeleteMapping]",
+                        "    public function dropLegacy() {",
+                        "        return true;",
+                        "    }",
+                        "}",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            subprocess.run(["git", "-C", str(src_repo), "add", "."], check=True)
+            subprocess.run(
+                ["git", "-C", str(src_repo), "-c", "user.name=xiechenghua", "-c", "user.email=chenghua.xie@ehang.com", "commit", "-m", "init"],
+                check=True,
+                capture_output=True,
+            )
+
+            # Second commit by Bob Wan rewriting dropLegacy (unmapped "other" author) and xiaomi adding multi-line PostMapping create
+            demo_php.write_text(
+                "\n".join(
+                    [
+                        "<?php",
+                        "#[Controller(prefix: '/demo')]",
+                        "class DemoController {",
+                        "    #[GetMapping(path: '')]",
+                        "    public function index() {",
+                        "        $a = 1;",
+                        "        $b = 2;",
+                        "        $c = 3;",
+                        "        return [$a, $b, $c];",
+                        "    }",
+                        "    #[PostMapping(",
+                        "        path: 'create',",
+                        "        options: []",
+                        "    )]",
+                        "    public function create() {",
+                        "        $x = 10;",
+                        "        $y = 20;",
+                        "        return [$x, $y];",
+                        "    }",
+                        "    #[DeleteMapping]",
+                        "    public function dropLegacy() {",
+                        "        $deleted = true;",
+                        "        return $deleted;",
+                        "    }",
+                        "}",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            subprocess.run(["git", "-C", str(src_repo), "add", "."], check=True)
+            subprocess.run(
+                ["git", "-C", str(src_repo), "-c", "user.name=xiaomi", "-c", "user.email=xiaoming.chen@ehang.com", "commit", "-m", "add create"],
+                check=True,
+                capture_output=True,
+            )
+
+            # Third commit by Bob Wan rewriting majority body lines of dropLegacy
+            txt3 = demo_php.read_text(encoding="utf-8").replace(
+                "        $deleted = true;\n        return $deleted;",
+                "        $deleted = false;\n        $reason = 'old';\n        $audit = true;\n        return $deleted;",
+            )
+            demo_php.write_text(txt3, encoding="utf-8")
+            subprocess.run(["git", "-C", str(src_repo), "add", "."], check=True)
+            subprocess.run(
+                ["git", "-C", str(src_repo), "-c", "user.name=Bob Wan", "-c", "user.email=bob@ehang.com", "commit", "-m", "legacy drop"],
+                check=True,
+                capture_output=True,
+            )
+
+            # Contracts repo: main has GET /demo and DELETE /demo/dropLegacy (deprecated); feature branch updates GET /demo + adds POST /demo/create
+            c_repo = Path(tmp) / "contracts"
+            c_repo.mkdir()
+            subprocess.run(["git", "-C", str(c_repo), "init", "-b", "main"], check=True, capture_output=True)
+            run_tool("openapi_lifecycle.py", "init-project", "--repo-root", str(c_repo), "--project-id", "demo-app", "--display-name", "演示")
+            proj = c_repo / "projects" / "demo-app"
+            mod_file = proj / "modules" / "demo" / "demo.openapi.json"
+            mod_file.parent.mkdir(parents=True)
+            doc_main = lc.build_openapi_wrapper(
+                {},
+                "演示",
+                "描述",
+                "v1.0",
+                {
+                    "/demo": {"get": make_min_op("列表", "演示")},
+                    "/demo/dropLegacy": {"delete": make_min_op("旧删除", "演示", deprecated=True, desc="已废弃：停止使用。")},
+                },
+            )
+            mod_file.write_text(lc.dump_openapi_json(doc_main), encoding="utf-8")
+            subprocess.run(["git", "-C", str(c_repo), "add", "."], check=True)
+            subprocess.run(
+                ["git", "-C", str(c_repo), "-c", "user.name=tester", "-c", "user.email=t@e.com", "commit", "-m", "main"],
+                check=True,
+                capture_output=True,
+            )
+
+            amap = json.dumps({"xiechenghua": "承泽", "xiaomi": "小米"})
+            bf_main = run_tool(
+                "openapi_lifecycle.py",
+                "backfill-meta",
+                "--project-dir",
+                str(proj),
+                "--source-repo",
+                str(src_repo),
+                "--source-refs",
+                "HEAD",
+                "--author-map",
+                amap,
+                "--default-status",
+                "released",
+                "--deprecated-status",
+                "obsolete",
+                "--overwrite-status",
+                "--overwrite-maintainer",
+                "--json",
+            )
+            self.assertEqual(bf_main.returncode, 0, bf_main.stdout + bf_main.stderr)
+            res_main = json.loads(bf_main.stdout)
+            self.assertEqual(res_main["scanned_ops"], 2)
+            saved_main = json.loads(mod_file.read_text(encoding="utf-8"))
+            self.assertEqual(saved_main["paths"]["/demo"]["get"]["x-apifox-status"], "released")
+            self.assertEqual(saved_main["paths"]["/demo"]["get"]["x-apifox-maintainer"], "承泽")
+            self.assertEqual(saved_main["paths"]["/demo/dropLegacy"]["delete"]["x-apifox-status"], "obsolete")
+            self.assertNotIn("x-apifox-maintainer", saved_main["paths"]["/demo/dropLegacy"]["delete"])
+
+            subprocess.run(["git", "-C", str(c_repo), "add", "."], check=True)
+            subprocess.run(
+                ["git", "-C", str(c_repo), "-c", "user.name=tester", "-c", "user.email=t@e.com", "commit", "-m", "main meta"],
+                check=True,
+                capture_output=True,
+            )
+
+            # Branch: modify GET /demo summary + add POST /demo/create, then backfill ONLY changed ops vs main -> integrating
+            subprocess.run(["git", "-C", str(c_repo), "checkout", "-b", "feat/v2"], check=True, capture_output=True)
+            doc_feat = json.loads(mod_file.read_text(encoding="utf-8"))
+            doc_feat["paths"]["/demo"]["get"]["summary"] = "列表V2"
+            doc_feat["paths"]["/demo/create"] = {"post": make_min_op("新增", "演示", ["v2"])}
+            mod_file.write_text(lc.dump_openapi_json(doc_feat), encoding="utf-8")
+
+            bf_feat = run_tool(
+                "openapi_lifecycle.py",
+                "backfill-meta",
+                "--project-dir",
+                str(proj),
+                "--source-repo",
+                str(src_repo),
+                "--source-refs",
+                "HEAD",
+                "--author-map",
+                amap,
+                "--default-status",
+                "integrating",
+                "--only-changed-vs",
+                "main",
+                "--overwrite-status",
+                "--overwrite-maintainer",
+                "--json",
+            )
+            self.assertEqual(bf_feat.returncode, 0, bf_feat.stdout + bf_feat.stderr)
+            res_feat = json.loads(bf_feat.stdout)
+            self.assertEqual(res_feat["scanned_ops"], 2)
+            saved_feat = json.loads(mod_file.read_text(encoding="utf-8"))
+            self.assertEqual(saved_feat["paths"]["/demo"]["get"]["x-apifox-status"], "integrating")
+            self.assertEqual(saved_feat["paths"]["/demo"]["get"]["x-apifox-maintainer"], "承泽")
+            self.assertEqual(saved_feat["paths"]["/demo/create"]["post"]["x-apifox-status"], "integrating")
+            self.assertEqual(saved_feat["paths"]["/demo/create"]["post"]["x-apifox-maintainer"], "小米")
+            self.assertEqual(saved_feat["paths"]["/demo/dropLegacy"]["delete"]["x-apifox-status"], "obsolete")
 
 
 if __name__ == "__main__":

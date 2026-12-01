@@ -11,8 +11,10 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import fnmatch
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -30,6 +32,17 @@ NON_WAIVABLE_CODES = {"FILE-001", "FILE-002", "JSON-001", "JSON-002", "ROOT-001"
 VERSION_TAG_RE = re.compile(r"^v\d+(?:\.\d+)+$")
 LEADING_API_SEG_RE = re.compile(r"^(?:api|v\d+)$", re.IGNORECASE)
 TOP_LEVEL_ORDER = ("openapi", "info", "tags", "paths", "webhooks", "servers")
+APIFOX_STATUS_LABELS: dict[str, str] = {
+    "developing": "开发中",
+    "integrating": "联调中",
+    "testing": "测试中",
+    "released": "已发布",
+    "deprecated": "将废弃",
+    "exception": "有异常",
+    "obsolete": "已废弃",
+}
+ALLOWED_APIFOX_STATUSES = tuple(APIFOX_STATUS_LABELS.keys())
+DEPRECATED_COMPATIBLE_STATUSES = {"deprecated", "obsolete"}
 
 
 class DuplicateKeyError(ValueError):
@@ -604,3 +617,53 @@ def run_cli(
                 print(f"提示: [{item['code']}] {item['message']}")
 
     return 0 if ok else 1
+
+
+def format_apifox_status_label(status: str | None) -> str:
+    """将 Apifox 状态标识格式化为「中文 (code)」；空值返回空字符串。"""
+    code = str(status or "").strip()
+    if not code:
+        return ""
+    zh = APIFOX_STATUS_LABELS.get(code)
+    return f"{zh} ({code})" if zh else code
+
+
+def default_maintainer_profile_path() -> Path:
+    """返回本机个人默认责任人配置文件路径（不放在技能目录或契约仓中）。"""
+    override = os.environ.get("WRITE_OPENAPI_PROFILE", "").strip()
+    if override:
+        return Path(override).expanduser().resolve()
+    xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    base = Path(xdg).expanduser() if xdg else (Path.home() / ".config")
+    return base / "write-openapi-json" / "profile.json"
+
+
+def load_maintainer_profile(profile_path: Path | None = None) -> dict[str, Any]:
+    path = profile_path or default_maintainer_profile_path()
+    if not path.exists():
+        return {}
+    try:
+        data = strict_json_loads(path.read_text(encoding="utf-8"), str(path))
+    except Exception:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def get_default_maintainer(profile_path: Path | None = None) -> str | None:
+    val = load_maintainer_profile(profile_path).get("x-apifox-maintainer")
+    if isinstance(val, str) and val.strip():
+        return val.strip()
+    return None
+
+
+def save_maintainer_profile(maintainer: str, profile_path: Path | None = None) -> Path:
+    cleaned = maintainer.strip()
+    if not cleaned:
+        raise ValueError("x-apifox-maintainer 不能为空")
+    path = profile_path or default_maintainer_profile_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = load_maintainer_profile(path)
+    payload["x-apifox-maintainer"] = cleaned
+    payload["updated_at"] = dt.datetime.now().astimezone().isoformat(timespec="seconds")
+    path.write_text(dump_openapi_json(payload), encoding="utf-8")
+    return path

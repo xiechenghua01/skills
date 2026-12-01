@@ -15,6 +15,9 @@ from pathlib import Path
 from typing import Any
 
 from _openapi_common import (
+    ALLOWED_APIFOX_STATUSES,
+    APIFOX_STATUS_LABELS,
+    DEPRECATED_COMPATIBLE_STATUSES,
     HTTP_METHODS,
     SUPPORTED_BODY_MEDIA_TYPES,
     Issue,
@@ -28,16 +31,16 @@ from _openapi_common import (
 
 FILENAME_PATTERN = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*\.openapi\.json$")
 TOP_LEVEL_KEYS = {"openapi", "info", "tags", "paths", "webhooks", "servers"}
-OPERATION_KEYS = {
+REQUIRED_OPERATION_KEYS = {
     "summary",
     "deprecated",
     "description",
     "tags",
     "parameters",
-    "requestBody",
     "responses",
 }
-REQUIRED_OPERATION_KEYS = OPERATION_KEYS - {"requestBody"}
+OPTIONAL_OPERATION_EXTENSIONS = {"x-apifox-status", "x-apifox-maintainer"}
+OPERATION_KEYS = REQUIRED_OPERATION_KEYS | {"requestBody"} | OPTIONAL_OPERATION_EXTENSIONS
 FORBIDDEN_KEYS = {"components", "schemas", "security", "securitySchemes", "$ref"}
 AUTH_FIELD_NAMES = {
     "authorization",
@@ -255,6 +258,44 @@ def validate(path: Path) -> list[Issue]:
                     )
             if not isinstance(operation.get("tags"), list) or not operation["tags"]:
                 issues.append(Issue("OP-006", f"{operation_location}.tags 必须是非空数组", op_key=op_key))
+            if "x-apifox-status" in operation:
+                apifox_status = operation.get("x-apifox-status")
+                if not isinstance(apifox_status, str) or apifox_status not in APIFOX_STATUS_LABELS:
+                    allowed = ", ".join(ALLOWED_APIFOX_STATUSES)
+                    issues.append(
+                        Issue(
+                            "OP-009",
+                            f"{operation_location}.x-apifox-status 取值 {apifox_status!r} 非法，仅允许: {allowed}",
+                            op_key=op_key,
+                        )
+                    )
+                elif isinstance(deprecated, bool):
+                    if deprecated and apifox_status not in DEPRECATED_COMPATIBLE_STATUSES:
+                        issues.append(
+                            Issue(
+                                "OP-009",
+                                f"{operation_location} 已标记 deprecated: true，x-apifox-status 应为 deprecated 或 obsolete（当前为 {apifox_status!r}）",
+                                op_key=op_key,
+                            )
+                        )
+                    elif not deprecated and apifox_status in DEPRECATED_COMPATIBLE_STATUSES:
+                        issues.append(
+                            Issue(
+                                "OP-009",
+                                f"{operation_location} 为非废弃接口（deprecated: false），x-apifox-status 不得为 {apifox_status!r}",
+                                op_key=op_key,
+                            )
+                        )
+            if "x-apifox-maintainer" in operation:
+                maintainer = operation.get("x-apifox-maintainer")
+                if not isinstance(maintainer, str) or not maintainer.strip():
+                    issues.append(
+                        Issue(
+                            "OP-010",
+                            f"{operation_location}.x-apifox-maintainer 必须是非空字符串（对应 Apifox 成员昵称或用户名）",
+                            op_key=op_key,
+                        )
+                    )
             parameters = operation.get("parameters")
             if not isinstance(parameters, list):
                 issues.append(Issue("OP-007", f"{operation_location}.parameters 必须是数组", op_key=op_key))

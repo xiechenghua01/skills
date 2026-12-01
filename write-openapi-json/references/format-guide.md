@@ -59,6 +59,9 @@
 - 没有请求体时省略 `requestBody`，没有查询或路径参数时仍保留空的 `parameters`。
 - 不写 `operationId`、公共参数引用或公共响应引用。
 - `summary` 会成为 Apifox 里的接口名（优先级 `summary` > `operationId` > 路径），所以它必须是人能读的业务名，不能是 Controller 方法名或英文动词短语。
+- 可选扩展元信息（仅用于内部协作与 Apifox 同步，对外脱敏导出时自动剥离）：
+  - `x-apifox-status`：生命周期状态枚举，仅允许 `developing`（开发中）、`integrating`（联调中）、`testing`（测试中）、`released`（已发布）、`deprecated`（将废弃）、`exception`（有异常）、`obsolete`（已废弃），且需与 `deprecated` 布尔值自洽（`OP-009`）；
+  - `x-apifox-maintainer`：非空字符串（`OP-010`），填写接口开发者对应的 Apifox 团队昵称/用户名。
 
 ## 参数格式
 

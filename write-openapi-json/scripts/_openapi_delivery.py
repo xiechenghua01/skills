@@ -74,9 +74,22 @@ def _sanitize_schema_descriptions(node: Any) -> Any:
     return node
 
 
+def _strip_apifox_extensions(node: Any) -> Any:
+    """递归移除所有 x-apifox-* 与 x-run-in-apifox 内部管理字段，避免对外脱敏包泄露。"""
+    if isinstance(node, dict):
+        for k in [key for key in node if isinstance(key, str) and (key.startswith("x-apifox-") or key == "x-run-in-apifox")]:
+            del node[k]
+        for val in node.values():
+            _strip_apifox_extensions(val)
+    elif isinstance(node, list):
+        for item in node:
+            _strip_apifox_extensions(item)
+    return node
+
+
 def sanitize_partner_operation(op: dict[str, Any], partner_cfg: dict[str, Any]) -> dict[str, Any]:
-    """按合作方策略深拷贝并清洗单接口：剥离版本 tag、重映射分类、去除内部备注。"""
-    cloned = copy.deepcopy(op)
+    """按合作方策略深拷贝并清洗单接口：剥离内部扩展、版本 tag、重映射分类、去除内部备注。"""
+    cloned = _strip_apifox_extensions(copy.deepcopy(op))
     strip_ver = partner_cfg.get("strip_version_tags", True)
     tag_map = partner_cfg.get("tag_mapping") or {}
     default_tag = str(partner_cfg.get("default_tag") or "开放接口")
@@ -288,6 +301,14 @@ def render_scalar_docs_html(
     .panel {{ background:var(--card); border:1px solid var(--line); border-radius:10px; padding:18px; max-width:980px; margin:0 auto 16px; }}
     .op-path {{ font-family:ui-monospace, SFMono-Regular, Menlo, monospace; background:#f1f5f9; padding:6px 10px; border-radius:6px; font-size:13px; display:inline-block; }}
     .tag-chip {{ display:inline-block; margin-right:6px; padding:2px 8px; border-radius:999px; background:#e2e8f0; font-size:12px; }}
+    .meta-badge {{ display:inline-block; margin-right:6px; padding:2px 8px; border-radius:999px; font-size:12px; font-weight:600; }}
+    .st-developing {{ background:#dbeafe; color:#1d4ed8; }}
+    .st-integrating {{ background:#ede9fe; color:#6d28d9; }}
+    .st-testing {{ background:#ffedd5; color:#c2410c; }}
+    .st-released {{ background:#dcfce7; color:#15803d; }}
+    .st-deprecated {{ background:#fef3c7; color:#b45309; }}
+    .st-exception {{ background:#fee2e2; color:#b91c1c; }}
+    .st-obsolete {{ background:#e2e8f0; color:#475569; }}
     .desc-pre {{ white-space:pre-wrap; background:#f8fafc; border:1px solid var(--line); border-radius:8px; padding:12px; font-size:13px; line-height:1.55; }}
     table {{ width:100%; border-collapse:collapse; margin-top:8px; font-size:13px; }}
     th, td {{ border:1px solid var(--line); padding:6px 8px; text-align:left; vertical-align:top; }}
@@ -387,6 +408,19 @@ def render_scalar_docs_html(
         return "<h4>" + esc(title) + "</h4><table><thead><tr><th>字段</th><th>类型</th><th>必填</th><th>说明</th></tr></thead><tbody>" + trs + "</tbody></table>";
       }}
 
+      function statusLabel(code) {{
+        var map = {{
+          developing: "开发中",
+          integrating: "联调中",
+          testing: "测试中",
+          released: "已发布",
+          deprecated: "将废弃",
+          exception: "有异常",
+          obsolete: "已废弃"
+        }};
+        return map[code] || code || "";
+      }}
+
       function selectOp(idx) {{
         var item = allOps[idx];
         if (!item) return;
@@ -394,9 +428,15 @@ def render_scalar_docs_html(
         var activeBtn = document.querySelector('.nav-item[data-idx="' + idx + '"]');
         if (activeBtn) activeBtn.classList.add("active");
         var op = item.op;
+        var st = op["x-apifox-status"] || "";
+        var maint = op["x-apifox-maintainer"] || "";
         var htmlParts = ['<div class="panel">'];
         htmlParts.push("<h2>" + esc(op.summary || item.route) + (op.deprecated ? ' <span class="badge" style="background:#dc2626;color:#fff;">已废弃</span>' : "") + "</h2>");
         htmlParts.push('<p><span class="m-tag m-' + esc(item.method.toLowerCase()) + '">' + esc(item.method) + '</span> <span class="op-path">' + esc(item.route) + "</span></p>");
+        var metaChips = [];
+        if (st) metaChips.push('<span class="meta-badge st-' + esc(st) + '">状态：' + esc(statusLabel(st)) + "</span>");
+        if (maint) metaChips.push('<span class="meta-badge" style="background:#f1f5f9;color:#334155;">责任人：' + esc(maint) + "</span>");
+        if (metaChips.length) htmlParts.push("<p>" + metaChips.join("") + "</p>");
         htmlParts.push("<p>" + item.tags.map(function (t) {{ return '<span class="tag-chip">' + esc(t) + "</span>"; }}).join("") + "</p>");
         if (op.description) htmlParts.push('<h4>接口说明</h4><div class="desc-pre">' + esc(op.description) + "</div>");
         var paramRows = (op.parameters || []).map(function (p) {{
@@ -424,7 +464,9 @@ def render_scalar_docs_html(
         var q = (filterText || "").trim().toLowerCase();
         var grouped = {{}};
         allOps.forEach(function (item, idx) {{
-          var hay = (item.route + " " + (item.op.summary || "") + " " + item.tags.join(" ")).toLowerCase();
+          var st = item.op["x-apifox-status"] || "";
+          var maint = item.op["x-apifox-maintainer"] || "";
+          var hay = (item.route + " " + (item.op.summary || "") + " " + item.tags.join(" ") + " " + st + " " + statusLabel(st) + " " + maint).toLowerCase();
           if (q && hay.indexOf(q) === -1) return;
           (grouped[item.folder] = grouped[item.folder] || []).push({{ item: item, idx: idx }});
         }});

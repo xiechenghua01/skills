@@ -12,7 +12,10 @@
 
 ## Step 1 锁范围与文件归属
 
-**门禁。** 动手前先产出一张清单，八列缺一不可：
+**门禁。** 开始写契约前先核对两件事：
+
+1. **本机个人默认责任人**：运行 `python3 <skill 目录>/scripts/openapi_lifecycle.py maintainer-profile --require`。若返回未配置，先询问用户自己的 Apifox 团队昵称（如 `"承泽"`），再用 `--set "<昵称>"` 持久化到本机用户配置（`~/.config/write-openapi-json/profile.json`）；该配置属低频个人偏好，不入库、不跨人共享，设置后新增接口自动继承。
+2. **范围与文件归属清单**：动手前先产出一张清单，八列缺一不可：
 
 | 业务域 | 目标文件 | 方法 | 路径 | Controller 方法 | Request 场景 | 参数来源 | 响应构造位置 |
 |---|---|---|---|---|---|---|---|
@@ -77,6 +80,7 @@
 2. **示例位置**：完整请求示例在 `requestBody.content.<media>.example`，字段示例在字段自己的 `example`。两处都要有。
 3. **可空 ≠ 缺省**：`required` 管「字段是否出现」，类型数组管「出现时能否为 null」。两者要分别声明，并写清新增与编辑场景的差别。
 4. **测试与联调小节**：`operation.description` 按固定小节编写 `### 业务说明`、`### 前置依赖`、`### 参数校验与异常分支`，让测试同事与前端一眼看清前置条件和校验/异常分支。
+5. **状态与责任人**：新增接口在单接口操作上写清 `x-apifox-status`（默认 `developing`，处于联调阶段可写 `integrating`，仅允许 `developing`/`integrating`/`testing`/`released`/`deprecated`/`exception`/`obsolete`）与 `x-apifox-maintainer`（通过 `upsert-op` 且本机配置了 `maintainer-profile` 时自动补齐）。
 
 ---
 

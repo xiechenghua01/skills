@@ -9,6 +9,8 @@
 - index            生成轻量接口索引（不含 schema，控制模型上下文）
 - extract-op       按 METHOD + path 提取单个接口用于小窗口修订
 - upsert-op        校验并原子写回单个接口（支持大版本累积 tag 与不加 tag 补漏）
+- maintainer-profile 查看/设置/校验本机个人默认 x-apifox-maintainer 配置
+- backfill-meta    按源码控制器 git blame 多数行与状态策略回填 x-apifox-* 元数据
 - deprecate-op     标记接口 deprecated: true 并写清废弃说明（不直接物理删除）
 - remove-op        仅对已标废弃（或 --force）的接口执行物理移除并记录清单
 - retag-batch      安全批量替换/清理版本标签并验证语义守恒
@@ -43,14 +45,20 @@ from pathlib import Path
 from typing import Any
 
 from _openapi_common import (
+    ALLOWED_APIFOX_STATUSES,
+    DEPRECATED_COMPATIBLE_STATUSES,
     apply_validation_exceptions,
     build_openapi_wrapper,
+    default_maintainer_profile_path,
     dump_openapi_json,
     find_controller_prefix_splits,
     find_duplicate_operations,
+    format_apifox_status_label,
+    get_default_maintainer,
     index_project_operations,
     is_version_tag,
     iter_operations,
+    load_maintainer_profile,
     load_validation_exceptions,
     match_controller_split_exception,
     match_validation_exception,
@@ -59,8 +67,10 @@ from _openapi_common import (
     parse_validation_exceptions,
     primary_business_tag,
     route_controller_prefix,
+    save_maintainer_profile,
     strict_json_loads,
 )
+from _openapi_ownership import build_source_route_ownership_index
 from _openapi_delivery import (
     load_partner_configs,
     parse_operation_ref_list,
@@ -963,11 +973,16 @@ def cmd_upsert_op(args: argparse.Namespace) -> int:
     key = (method.upper(), route)
     exceptions = load_validation_exceptions(project_dir=proj)
 
+    profile_maintainer = get_default_maintainer()
+    arg_maintainer = (getattr(args, "maintainer", None) or "").strip()
+    arg_status = (getattr(args, "status", None) or "").strip()
+
     if key in idx:
+        existing_op = idx[key]["operation"]
         target_path = Path(idx[key]["file"])
         category = "modified"
         merged_tags, ignored_primary = merge_operation_tags(
-            idx[key]["operation"],
+            existing_op,
             op,
             batch_tag=args.batch,
             retag_primary=bool(getattr(args, "retag_primary", False)),
@@ -979,7 +994,28 @@ def cmd_upsert_op(args: argparse.Namespace) -> int:
                 f"已忽略冲突目录标签 {ignored_primary!r}（如需主动迁移主目录请显式传入 --retag-primary）",
                 file=sys.stderr,
             )
+        # 修订已有接口：默认保留原责任人与原状态，防止协作修改误抢原作者归属
+        if arg_maintainer:
+            op["x-apifox-maintainer"] = arg_maintainer
+        elif not str(op.get("x-apifox-maintainer") or "").strip():
+            prev_maint = str(existing_op.get("x-apifox-maintainer") or "").strip()
+            if prev_maint:
+                op["x-apifox-maintainer"] = prev_maint
+            elif profile_maintainer:
+                op["x-apifox-maintainer"] = profile_maintainer
+        if arg_status:
+            op["x-apifox-status"] = arg_status
+        elif not str(op.get("x-apifox-status") or "").strip() and str(existing_op.get("x-apifox-status") or "").strip():
+            op["x-apifox-status"] = existing_op["x-apifox-status"]
     else:
+        if arg_maintainer:
+            op["x-apifox-maintainer"] = arg_maintainer
+        elif not str(op.get("x-apifox-maintainer") or "").strip() and profile_maintainer:
+            op["x-apifox-maintainer"] = profile_maintainer
+        if arg_status:
+            op["x-apifox-status"] = arg_status
+        elif not str(op.get("x-apifox-status") or "").strip() and profile_maintainer:
+            op["x-apifox-status"] = "deprecated" if bool(op.get("deprecated", False)) else "developing"
         append_batch_tag_idempotent(op, args.batch)
         rel = payload.get("target_file") or payload.get("source_file") or "modules/default.openapi.json"
         target_path = proj / rel
@@ -1067,6 +1103,11 @@ def cmd_deprecate_op(args: argparse.Namespace) -> int:
     doc = docs[target_path]
     op = doc["paths"][args.path][args.method.lower()]
     op["deprecated"] = True
+    dep_status = (getattr(args, "status", None) or "").strip()
+    if dep_status:
+        op["x-apifox-status"] = dep_status
+    elif "x-apifox-status" in op:
+        op["x-apifox-status"] = "deprecated"
 
     dep_section = f"\n\n### 废弃说明\n- 废弃版本：{args.batch or '待定'}\n- 原因与替代方案：{args.reason}"
     desc = op.get("description", "")
@@ -1270,6 +1311,27 @@ def cmd_release_batch(args: argparse.Namespace) -> int:
 
     git_tag = (args.git_tag or f"{project_id}/{batch}").strip()
     manifest = load_json_file(mpath)
+    promoted_ops = 0
+    if not getattr(args, "keep_status", False):
+        batch_refs = {
+            (str(item.get("method") or "").upper(), str(item.get("path") or ""))
+            for item in [*(manifest.get("added") or []), *(manifest.get("modified") or [])]
+            if isinstance(item, dict)
+        }
+        promotable = {"developing", "integrating", "testing", "exception"}
+        for doc_path, doc in sorted(docs.items()):
+            doc_changed = False
+            for route, method, op, _ in iter_operations(doc):
+                in_batch = batch in (op.get("tags") or []) or (method.upper(), route) in batch_refs
+                if not in_batch or bool(op.get("deprecated", False)):
+                    continue
+                if op.get("x-apifox-status") in promotable:
+                    op["x-apifox-status"] = "released"
+                    doc_changed = True
+                    promoted_ops += 1
+            if doc_changed and not args.dry_run:
+                doc_path.write_text(dump_openapi_json(doc), encoding="utf-8")
+
     if not args.dry_run:
         manifest["status"] = "released"
         manifest["released_tag"] = git_tag
@@ -1282,7 +1344,8 @@ def cmd_release_batch(args: argparse.Namespace) -> int:
         cmd_gen_readme(argparse.Namespace(project_dir=str(proj), repo_root=None))
 
     mode = "[DRY-RUN] " if args.dry_run else ""
-    print(f"{mode}Released batch '{batch}' -> manifest status=released, base_tag={git_tag} (waived={val_res['total_waived']}).")
+    promo_note = f", promoted_to_released={promoted_ops}" if promoted_ops else ""
+    print(f"{mode}Released batch '{batch}' -> manifest status=released, base_tag={git_tag} (waived={val_res['total_waived']}{promo_note}).")
     print(f"Suggested git commands (run manually after review):")
     print(f"  git add projects/{project_id}")
     print(f"  git commit -m \"chore({project_id}): release {batch}\"")
@@ -2022,12 +2085,14 @@ def generate_single_project_readme(proj: Path) -> None:
     for folder, items in sorted(by_folder.items()):
         lines.append(f"### {folder}（{len(items)}）")
         lines.append("")
-        lines.append("| 方法 | 路径 | 接口名称 | 状态 | 版本标签 | 所属维护文件 |")
-        lines.append("|---|---|---|---|---|---|")
+        lines.append("| 方法 | 路径 | 接口名称 | 状态 | 责任人 | 版本标签 | 所属维护文件 |")
+        lines.append("|---|---|---|---|---|---|---|")
         for method, route, op, rel in items:
-            st = "已废弃 (deprecated)" if op.get("deprecated") else "正常"
+            raw_st = op.get("x-apifox-status")
+            st = format_apifox_status_label(raw_st) if raw_st else ("已废弃 (deprecated)" if op.get("deprecated") else "正常")
+            maint = str(op.get("x-apifox-maintainer") or "").strip() or "—"
             vtags = ", ".join(t for t in (op.get("tags") or [])[1:]) or "—"
-            lines.append(f"| `{method}` | `{route}` | {op.get('summary', '')} | {st} | {vtags} | `{rel}` |")
+            lines.append(f"| `{method}` | `{route}` | {op.get('summary', '')} | {st} | {maint} | {vtags} | `{rel}` |")
         lines.append("")
 
     if deprecated_items:
@@ -2103,6 +2168,188 @@ def cmd_compare_issues(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_maintainer_profile(args: argparse.Namespace) -> int:
+    """查看、设置或校验本机个人默认 x-apifox-maintainer 配置。"""
+    profile_path = default_maintainer_profile_path()
+    if getattr(args, "clear", False):
+        data = load_maintainer_profile(profile_path)
+        data.pop("x-apifox-maintainer", None)
+        if data:
+            profile_path.write_text(dump_openapi_json(data), encoding="utf-8")
+        elif profile_path.exists():
+            profile_path.unlink()
+    elif getattr(args, "set", None):
+        save_maintainer_profile(args.set, profile_path)
+
+    current = get_default_maintainer(profile_path)
+    payload = {
+        "configured": bool(current),
+        "x-apifox-maintainer": current,
+        "profile_path": str(profile_path),
+    }
+    if getattr(args, "json", False):
+        print(dump_openapi_json(payload), end="")
+    elif current:
+        print(f"本机默认责任人 x-apifox-maintainer = {current!r}（配置路径：{profile_path}）")
+    else:
+        print(
+            f"未配置本机默认责任人 x-apifox-maintainer（配置路径：{profile_path}）。"
+            '请先询问用户的 Apifox 成员昵称，再运行 maintainer-profile --set "<昵称>" 保存。'
+        )
+    if getattr(args, "require", False) and not current:
+        return 1
+    return 0
+
+
+def _load_author_map_arg(pconf: dict[str, Any], author_map_arg: str | None) -> dict[str, str]:
+    merged: dict[str, str] = {}
+    if isinstance(pconf.get("author_map"), dict):
+        merged.update({str(k): str(v) for k, v in pconf["author_map"].items()})
+    if author_map_arg:
+        cand = Path(author_map_arg).expanduser()
+        raw = cand.read_text(encoding="utf-8") if cand.exists() and cand.is_file() else author_map_arg
+        parsed = strict_json_loads(raw, "--author-map")
+        if not isinstance(parsed, dict):
+            raise ValueError("--author-map 必须是 JSON 对象")
+        merged.update({str(k): str(v) for k, v in parsed.items()})
+    return merged
+
+
+def _op_without_collab_meta(op: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in op.items() if k not in {"x-apifox-status", "x-apifox-maintainer"}}
+
+
+def cmd_backfill_meta(args: argparse.Namespace) -> int:
+    """结合源码 git blame 多数行归属与生命周期规则，批量回填 x-apifox-status / x-apifox-maintainer。"""
+    proj = Path(args.project_dir).resolve()
+    pconf = load_project_config(proj)
+    docs = load_modules_from_dir(proj / "modules")
+    if not docs:
+        print("未找到模块契约文件", file=sys.stderr)
+        return 1
+
+    target_ops: set[tuple[str, str]] | None = None
+    if getattr(args, "only_changed_vs", None):
+        repo_root = resolve_repo_root(proj, getattr(args, "repo_root", None))
+        modules_rel = str((proj / "modules").resolve().relative_to(repo_root))
+        base_docs = load_modules_from_git(repo_root, args.only_changed_vs, modules_rel)
+        base_idx = index_project_operations(base_docs) if base_docs else {}
+        cur_idx = index_project_operations(docs)
+        target_ops = {
+            k
+            for k, entry in cur_idx.items()
+            if k not in base_idx or _op_without_collab_meta(entry["operation"]) != _op_without_collab_meta(base_idx[k]["operation"])
+        }
+
+    ownership_idx: dict[tuple[str, str], dict[str, Any]] = {}
+    if getattr(args, "source_repo", None):
+        source_repo = Path(args.source_repo).expanduser().resolve()
+        refs = [r.strip() for r in (args.source_refs or "HEAD").split(",") if r.strip()]
+        author_map = _load_author_map_arg(pconf, getattr(args, "author_map", None))
+        ownership_idx = build_source_route_ownership_index(source_repo, source_refs=refs, author_map=author_map)
+
+    default_status = (getattr(args, "default_status", None) or "").strip()
+    deprecated_status = (getattr(args, "deprecated_status", None) or "").strip()
+    fallback_maint = (getattr(args, "fallback_maintainer", None) or "").strip()
+    overwrite_status = bool(getattr(args, "overwrite_status", False))
+    overwrite_maint = bool(getattr(args, "overwrite_maintainer", False))
+
+    if default_status and default_status not in ALLOWED_APIFOX_STATUSES:
+        print(f"--default-status {default_status!r} 非法，允许值：{', '.join(ALLOWED_APIFOX_STATUSES)}", file=sys.stderr)
+        return 2
+    if deprecated_status and deprecated_status not in DEPRECATED_COMPATIBLE_STATUSES:
+        print(f"--deprecated-status {deprecated_status!r} 非法，仅允许 deprecated 或 obsolete", file=sys.stderr)
+        return 2
+
+    status_counts: dict[str, int] = {}
+    maint_counts: dict[str, int] = {}
+    updated_files = 0
+    updated_status_ops = 0
+    updated_maint_ops = 0
+    matched_source_ops = 0
+    unmatched_routes: list[dict[str, Any]] = []
+    other_author_routes: list[dict[str, Any]] = []
+    scanned_ops = 0
+
+    for doc_path, doc in sorted(docs.items()):
+        file_dirty = False
+        for route, method, op, _ in iter_operations(doc):
+            key = (method.upper(), route)
+            if target_ops is not None and key not in target_ops:
+                continue
+            scanned_ops += 1
+
+            is_dep = bool(op.get("deprecated", False))
+            desired_st = (deprecated_status or "deprecated") if is_dep else default_status
+            if desired_st and (overwrite_status or not str(op.get("x-apifox-status") or "").strip()):
+                if op.get("x-apifox-status") != desired_st:
+                    op["x-apifox-status"] = desired_st
+                    file_dirty = True
+                    updated_status_ops += 1
+
+            if ownership_idx or fallback_maint:
+                src_info = ownership_idx.get(key)
+                resolved_maint = src_info["maintainer"] if src_info else None
+                if src_info is not None:
+                    matched_source_ops += 1
+                    winner = str(src_info.get("winner_raw_or_mapped") or "")
+                    if not resolved_maint and winner.startswith("UNMAPPED:"):
+                        other_author_routes.append(
+                            {"method": key[0], "path": route, "module": str(doc_path.relative_to(proj)), "winner": winner[9:], "votes": src_info["raw_votes"]}
+                        )
+                else:
+                    unmatched_routes.append(
+                        {"method": key[0], "path": route, "deprecated": is_dep, "module": str(doc_path.relative_to(proj))}
+                    )
+
+                final_maint = resolved_maint or fallback_maint
+                if final_maint and (overwrite_maint or not str(op.get("x-apifox-maintainer") or "").strip()):
+                    if op.get("x-apifox-maintainer") != final_maint:
+                        op["x-apifox-maintainer"] = final_maint
+                        file_dirty = True
+                        updated_maint_ops += 1
+
+            cur_st = str(op.get("x-apifox-status") or "<unset>")
+            cur_maint = str(op.get("x-apifox-maintainer") or "<unset>")
+            status_counts[cur_st] = status_counts.get(cur_st, 0) + 1
+            maint_counts[cur_maint] = maint_counts.get(cur_maint, 0) + 1
+
+        if file_dirty:
+            updated_files += 1
+            if not args.dry_run:
+                doc_path.write_text(dump_openapi_json(doc), encoding="utf-8")
+
+    summary = {
+        "dry_run": bool(args.dry_run),
+        "scanned_ops": scanned_ops,
+        "updated_files": updated_files,
+        "updated_status_ops": updated_status_ops,
+        "updated_maintainer_ops": updated_maint_ops,
+        "matched_source_ops": matched_source_ops,
+        "status_breakdown": dict(sorted(status_counts.items())),
+        "maintainer_breakdown": dict(sorted(maint_counts.items())),
+        "other_author_routes": other_author_routes,
+        "unmatched_routes": unmatched_routes,
+    }
+    if getattr(args, "report_out", None):
+        rpt = Path(args.report_out).expanduser().resolve()
+        rpt.parent.mkdir(parents=True, exist_ok=True)
+        rpt.write_text(dump_openapi_json(summary), encoding="utf-8")
+
+    if getattr(args, "json", False):
+        print(dump_openapi_json(summary), end="")
+    else:
+        mode = "[DRY-RUN] " if args.dry_run else ""
+        print(
+            f"{mode}backfill-meta scanned={scanned_ops}, updated_files={updated_files}, "
+            f"status_updated={updated_status_ops}, maintainer_updated={updated_maint_ops}, "
+            f"source_matched={matched_source_ops}, unmatched={len(unmatched_routes)}, unmapped_other={len(other_author_routes)}"
+        )
+        print(f"  status_breakdown={summary['status_breakdown']}")
+        print(f"  maintainer_breakdown={summary['maintainer_breakdown']}")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="write-openapi-json 契约生命周期工具")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -2149,6 +2396,8 @@ def main() -> int:
     p_ups.add_argument("--op-file", required=True)
     p_ups.add_argument("--batch")
     p_ups.add_argument("--base-tag")
+    p_ups.add_argument("--maintainer")
+    p_ups.add_argument("--status", choices=ALLOWED_APIFOX_STATUSES)
     p_ups.add_argument("--max-bytes", type=int, default=0)
     p_ups.add_argument("--skip-validate", action="store_true")
     p_ups.add_argument("--retag-primary", action="store_true")
@@ -2161,6 +2410,7 @@ def main() -> int:
     p_dep.add_argument("--batch")
     p_dep.add_argument("--base-tag")
     p_dep.add_argument("--reason", required=True)
+    p_dep.add_argument("--status", choices=sorted(DEPRECATED_COMPATIBLE_STATUSES))
 
     p_rem = sub.add_parser("remove-op")
     p_rem.add_argument("--project-dir", required=True)
@@ -2184,6 +2434,7 @@ def main() -> int:
     p_rel.add_argument("--project-dir", required=True)
     p_rel.add_argument("--batch", required=True)
     p_rel.add_argument("--git-tag")
+    p_rel.add_argument("--keep-status", action="store_true")
     p_rel.add_argument("--dry-run", action="store_true")
 
     p_diff = sub.add_parser("semantic-diff")
@@ -2276,6 +2527,28 @@ def main() -> int:
     p_cmp.add_argument("--before", required=True)
     p_cmp.add_argument("--after", required=True)
 
+    p_mp = sub.add_parser("maintainer-profile")
+    p_mp.add_argument("--set")
+    p_mp.add_argument("--clear", action="store_true")
+    p_mp.add_argument("--require", action="store_true")
+    p_mp.add_argument("--json", action="store_true")
+
+    p_bf = sub.add_parser("backfill-meta")
+    p_bf.add_argument("--project-dir", required=True)
+    p_bf.add_argument("--source-repo")
+    p_bf.add_argument("--source-refs", default="HEAD")
+    p_bf.add_argument("--author-map")
+    p_bf.add_argument("--default-status")
+    p_bf.add_argument("--deprecated-status")
+    p_bf.add_argument("--fallback-maintainer")
+    p_bf.add_argument("--only-changed-vs")
+    p_bf.add_argument("--repo-root")
+    p_bf.add_argument("--overwrite-status", action="store_true")
+    p_bf.add_argument("--overwrite-maintainer", action="store_true")
+    p_bf.add_argument("--dry-run", action="store_true")
+    p_bf.add_argument("--report-out")
+    p_bf.add_argument("--json", action="store_true")
+
     args = parser.parse_args()
     handlers = {
         "init-project": cmd_init_project,
@@ -2300,6 +2573,8 @@ def main() -> int:
         "sync-apifox": cmd_sync_apifox,
         "gen-readme": cmd_gen_readme,
         "compare-issues": cmd_compare_issues,
+        "maintainer-profile": cmd_maintainer_profile,
+        "backfill-meta": cmd_backfill_meta,
     }
     return handlers[args.cmd](args)
 
