@@ -85,13 +85,145 @@
         "zh": "编写接口契约"
       },
       "description": {
-        "en": "Generate, revise, review, and govern Apifox-importable OpenAPI 3.1 JSON from real code: inline schemas with no $ref, 200 responses only, Chinese field descriptions and examples, plus validation error and prerequisite notes. Supports atomic single-operation edits, semantic module splitting, cumulative release tags, soft deprecation, cross-file Git semantic diffs, merged batch exports, partner integration bundles, and derived project catalogs.",
-        "zh": "按指定范围从真实代码生成、修订、审阅与治理可导入 Apifox 的 OpenAPI 3.1 JSON：全内联不写 $ref、只写 200 响应并提取校验异常与前置依赖；支持单接口原子读写、96 KiB 语义拆分守恒、大版本累积 tags、deprecated 软废弃、Git 跨文件语义 Diff、单份批次导出与外部对接包生成。编写或校准 OpenAPI、拆大文件、做版本变更对比或导出 Apifox/对接包时使用。"
+        "en": "Generate, revise, review, and govern Apifox-importable OpenAPI 3.1 JSON from real code: inline schemas with no $ref, 200 responses only, Chinese field descriptions and examples, plus validation error and prerequisite notes. Supports atomic single-operation edits, semantic splitting, cumulative release tags, field-level semantic diffs, frontend Agent sync bundles, standalone static HTML docs, sanitized partner bundles, and Apifox API sync.",
+        "zh": "按指定范围从真实代码生成、修订、审阅与治理可导入 Apifox 的 OpenAPI 3.1 JSON：全内联不写 $ref、只写 200 响应并提取校验异常与前置依赖；支持单接口原子读写、96 KiB 语义拆分守恒、大版本累积 tags、精确前后语义 Diff、前端 Agent 联调切片、静态网页文档、声明式脱敏外部包与 Apifox 自动同步。"
       },
       "author": "xiechenghua01",
       "homepage": "https://github.com/xiechenghua01/skills/tree/main/write-openapi-json",
       "repository": "https://github.com/xiechenghua01/skills",
       "versions": [
+        {
+          "version": "0.1.9",
+          "publishTimestamp": 1796106627,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/xiechenghua01/skills",
+            "commit": "4c252f41eea52ea02b1e26e3340f169c5004e5a4",
+            "path": "write-openapi-json"
+          },
+          "files": [
+            {
+              "path": "SKILL.md",
+              "url": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@4c252f41eea52ea02b1e26e3340f169c5004e5a4/write-openapi-json/SKILL.md",
+              "sha256": "95f0960ec2ae816c5a3216709376f78132829e08bf245973ec4e14286d69a83c",
+              "size": 5957
+            },
+            {
+              "path": "agents/openai.yaml",
+              "url": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@4c252f41eea52ea02b1e26e3340f169c5004e5a4/write-openapi-json/agents/openai.yaml",
+              "sha256": "0a75caf6ce2558b4dcbed327b008469a9b1cfe261fa8969821f0aa4f93bf59f8",
+              "size": 264
+            },
+            {
+              "path": "edit.md",
+              "url": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@4c252f41eea52ea02b1e26e3340f169c5004e5a4/write-openapi-json/edit.md",
+              "sha256": "db4c0b6657c40128324e6f2d727641e0669cebb90b8c156cfd2f8eaa482816d4",
+              "size": 11182
+            },
+            {
+              "path": "generate.md",
+              "url": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@4c252f41eea52ea02b1e26e3340f169c5004e5a4/write-openapi-json/generate.md",
+              "sha256": "a38c4ee97d400822b7defbed3e33658b53500dbff7c220093712c5d98bcb52b2",
+              "size": 8519
+            },
+            {
+              "path": "references/format-guide.md",
+              "url": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@4c252f41eea52ea02b1e26e3340f169c5004e5a4/write-openapi-json/references/format-guide.md",
+              "sha256": "a71e2a4153812d21429f35efdf4d6866d16d14b18127af01c279d3e43b8ce1d1",
+              "size": 17582
+            },
+            {
+              "path": "references/minimal-example.openapi.json",
+              "url": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@4c252f41eea52ea02b1e26e3340f169c5004e5a4/write-openapi-json/references/minimal-example.openapi.json",
+              "sha256": "053c670c9ee0bfb94fe9679d3b66d6c2c4af186ee9314d3853a4155da593e74f",
+              "size": 7354
+            },
+            {
+              "path": "references/pitfalls.md",
+              "url": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@4c252f41eea52ea02b1e26e3340f169c5004e5a4/write-openapi-json/references/pitfalls.md",
+              "sha256": "76bf293e56602bfe14b9f13fcd69c4261206c6ae0f09e7fd301a78b17a4fba9c",
+              "size": 13066
+            },
+            {
+              "path": "references/repo-layout.md",
+              "url": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@4c252f41eea52ea02b1e26e3340f169c5004e5a4/write-openapi-json/references/repo-layout.md",
+              "sha256": "82ae21d4b71515c64fd88d0122a59771864f87f48303051aad992fabeea9594d",
+              "size": 11499
+            },
+            {
+              "path": "references/stacks/php-hyperf.md",
+              "url": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@4c252f41eea52ea02b1e26e3340f169c5004e5a4/write-openapi-json/references/stacks/php-hyperf.md",
+              "sha256": "ad24022a25ffc2106be792c2f8c84bf27d5fd961aea27f8e89387ac47aef8bb9",
+              "size": 4873
+            },
+            {
+              "path": "scripts/_openapi_common.py",
+              "url": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@4c252f41eea52ea02b1e26e3340f169c5004e5a4/write-openapi-json/scripts/_openapi_common.py",
+              "sha256": "a4f4e15be90d714cd764bd0ef9157402771fa14c9373ead4806c60d2e4314fec",
+              "size": 23471
+            },
+            {
+              "path": "scripts/_openapi_delivery.py",
+              "url": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@4c252f41eea52ea02b1e26e3340f169c5004e5a4/write-openapi-json/scripts/_openapi_delivery.py",
+              "sha256": "6a4dcab092b8dd45e289d88bc377f0895dd073942307c918d4a6505e1aa53302",
+              "size": 30784
+            },
+            {
+              "path": "scripts/_openapi_diff.py",
+              "url": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@4c252f41eea52ea02b1e26e3340f169c5004e5a4/write-openapi-json/scripts/_openapi_diff.py",
+              "sha256": "116694525d1fb0c6ec1142b4df6a622dd58d9becdf93f6cc6ff673ebc8719c3d",
+              "size": 24684
+            },
+            {
+              "path": "scripts/openapi_lifecycle.py",
+              "url": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@4c252f41eea52ea02b1e26e3340f169c5004e5a4/write-openapi-json/scripts/openapi_lifecycle.py",
+              "sha256": "1c8ce4b8db4c6468e3ea7388a9124de1e0e297187b5d5a5df511921d80ea727e",
+              "size": 94237
+            },
+            {
+              "path": "scripts/validate_openapi.py",
+              "url": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@4c252f41eea52ea02b1e26e3340f169c5004e5a4/write-openapi-json/scripts/validate_openapi.py",
+              "sha256": "36eb9ce79ae57020bae2f89b03ac862ff09829abb69aa71da7615778d40544d5",
+              "size": 17541
+            },
+            {
+              "path": "scripts/validate_openapi_request_contract.py",
+              "url": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@4c252f41eea52ea02b1e26e3340f169c5004e5a4/write-openapi-json/scripts/validate_openapi_request_contract.py",
+              "sha256": "639c16adeec511c3a20f56c3b962d8a4c69b5f6daf2e5b7617f3ab4ae68c0b12",
+              "size": 11953
+            },
+            {
+              "path": "scripts/validate_openapi_response_contract.py",
+              "url": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@4c252f41eea52ea02b1e26e3340f169c5004e5a4/write-openapi-json/scripts/validate_openapi_response_contract.py",
+              "sha256": "f9ad7fffc01c1fa6eed105dce4b5b98e57914173c5a0889f066fd330cab8fb95",
+              "size": 6847
+            },
+            {
+              "path": "tests/fixtures/response-contract-bad.openapi.json",
+              "url": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@4c252f41eea52ea02b1e26e3340f169c5004e5a4/write-openapi-json/tests/fixtures/response-contract-bad.openapi.json",
+              "sha256": "61edc7f452a87b4eb4bba5e53672e0ab004787e4b9b7279993ecc0fd1fa0ee65",
+              "size": 7993
+            },
+            {
+              "path": "tests/fixtures/response-contract-good.openapi.json",
+              "url": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@4c252f41eea52ea02b1e26e3340f169c5004e5a4/write-openapi-json/tests/fixtures/response-contract-good.openapi.json",
+              "sha256": "684136c2e403f2583dea5b5107e7ff84a84510a4e3590021ddcaf82b5e8371cc",
+              "size": 13472
+            },
+            {
+              "path": "tests/run_tests.py",
+              "url": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@4c252f41eea52ea02b1e26e3340f169c5004e5a4/write-openapi-json/tests/run_tests.py",
+              "sha256": "0c8d0df536ba5f07f1f99e456383f8ba24f999698287e28275769052e989feee",
+              "size": 5795
+            },
+            {
+              "path": "tests/test_lifecycle.py",
+              "url": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@4c252f41eea52ea02b1e26e3340f169c5004e5a4/write-openapi-json/tests/test_lifecycle.py",
+              "sha256": "8b895fcbeefd9529564701fd4d2dcb6a5d4038cdadf5c6ad8ba206187cf6b2cd",
+              "size": 71120
+            }
+          ]
+        },
         {
           "version": "0.1.8",
           "publishTimestamp": 1796006957,
@@ -669,7 +801,7 @@
           ]
         }
       ],
-      "icon": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@c25eebfcbb9e4ebbc3d90b2600d20ad0b6dce01d/assets/write-openapi-json.png"
+      "icon": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@4c252f41eea52ea02b1e26e3340f169c5004e5a4/assets/write-openapi-json.png"
     },
     {
       "name": "write-knowledge-doc",
