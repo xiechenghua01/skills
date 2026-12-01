@@ -47,7 +47,10 @@
     "target_endpoint_folder_id": 0,
     "endpoint_overwrite_behavior": "OVERWRITE_EXISTING",
     "update_folder_of_changed_endpoint": true,
-    "delete_unmatched_resources": false
+    "delete_unmatched_resources": false,
+    "branch_targets": {
+      "feat/demo-sys/v1.1.0": { "target_branch_id": 123456 }
+    }
   },
   "validation_exceptions": [
     {

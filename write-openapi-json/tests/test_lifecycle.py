@@ -1427,6 +1427,38 @@ class LifecycleAndValidationTests(unittest.TestCase):
                 )
                 self.assertEqual(fail_proc.returncode, 1)
                 self.assertIn("401", fail_proc.stdout)
+
+                # Branch targets mapping in project.json: unmapped feature branch skips; mapped branch sends targetBranchId
+                pjson_data = lc.load_json_file(proj / "project.json")
+                pjson_data["apifox"] = {
+                    "project_id": "98765",
+                    "api_base": f"http://127.0.0.1:{port}",
+                    "branch_targets": {"feat/v1.1.0": {"target_branch_id": 778899}},
+                }
+                (proj / "project.json").write_text(lc.dump_openapi_json(pjson_data), encoding="utf-8")
+                unmapped = run_tool(
+                    "openapi_lifecycle.py",
+                    "sync-apifox",
+                    "--project-dir",
+                    str(proj),
+                    "--git-branch",
+                    "feat/other",
+                    "--require-branch-target",
+                )
+                self.assertEqual(unmapped.returncode, 0, unmapped.stdout + unmapped.stderr)
+                self.assertIn("[SKIP]", unmapped.stdout)
+                mapped_dry = run_tool(
+                    "openapi_lifecycle.py",
+                    "sync-apifox",
+                    "--project-dir",
+                    str(proj),
+                    "--git-branch",
+                    "feat/v1.1.0",
+                    "--require-branch-target",
+                    "--dry-run",
+                )
+                self.assertEqual(mapped_dry.returncode, 0, mapped_dry.stdout + mapped_dry.stderr)
+                self.assertEqual(json.loads(mapped_dry.stdout)["options"]["targetBranchId"], 778899)
             finally:
                 server.shutdown()
                 server.server_close()

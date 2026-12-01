@@ -31,6 +31,7 @@ from __future__ import annotations
 import argparse
 import copy
 import datetime as dt
+import fnmatch
 import hashlib
 import json
 import os
@@ -1862,9 +1863,26 @@ def cmd_sync_apifox(args: argparse.Namespace) -> int:
     pconf = load_project_config(proj) if proj else {}
     af_cfg = pconf.get("apifox") if isinstance(pconf.get("apifox"), dict) else {}
 
+    branch_targets = af_cfg.get("branch_targets") if isinstance(af_cfg.get("branch_targets"), dict) else {}
+    git_branch = (getattr(args, "git_branch", None) or "").strip()
+    branch_override: dict[str, Any] = {}
+    if git_branch and branch_targets:
+        if isinstance(branch_targets.get(git_branch), dict):
+            branch_override = branch_targets[git_branch]
+        else:
+            for pat, rule in branch_targets.items():
+                if isinstance(rule, dict) and fnmatch.fnmatchcase(git_branch, str(pat)):
+                    branch_override = rule
+                    break
+
+    if getattr(args, "require_branch_target", False) and not branch_override and args.branch_id is None and args.module_id is None:
+        print(f"[SKIP] sync-apifox: 分支 {git_branch or '(unknown)'} 未在 project.json 的 apifox.branch_targets 中配置目标映射，跳过同步以保护主分支")
+        return 0
+
     apifox_pid = str(
         args.apifox_project_id
         or os.environ.get("APIFOX_PROJECT_ID")
+        or branch_override.get("project_id")
         or af_cfg.get("project_id")
         or ""
     ).strip()
@@ -1904,19 +1922,19 @@ def cmd_sync_apifox(args: argparse.Namespace) -> int:
         print("必须至少提供 --project-dir 或 --openapi-file", file=sys.stderr)
         return 2
 
-    folder_id = args.folder_id if args.folder_id is not None else af_cfg.get("target_endpoint_folder_id")
-    branch_id = args.branch_id if args.branch_id is not None else af_cfg.get("target_branch_id")
-    module_id = args.module_id if args.module_id is not None else af_cfg.get("module_id")
+    folder_id = args.folder_id if args.folder_id is not None else branch_override.get("target_endpoint_folder_id", af_cfg.get("target_endpoint_folder_id"))
+    branch_id = args.branch_id if args.branch_id is not None else branch_override.get("target_branch_id", af_cfg.get("target_branch_id"))
+    module_id = args.module_id if args.module_id is not None else branch_override.get("module_id", af_cfg.get("module_id"))
     delete_unmatched = (
         bool(args.delete_unmatched)
         if args.delete_unmatched is not None
-        else bool(af_cfg.get("delete_unmatched_resources", False))
+        else bool(branch_override.get("delete_unmatched_resources", af_cfg.get("delete_unmatched_resources", False)))
     )
-    overwrite = args.overwrite_behavior or str(af_cfg.get("endpoint_overwrite_behavior") or "OVERWRITE_EXISTING")
-    schema_overwrite = str(af_cfg.get("schema_overwrite_behavior") or "OVERWRITE_EXISTING")
-    api_base = args.api_base or str(af_cfg.get("api_base") or "https://api.apifox.com")
+    overwrite = str(args.overwrite_behavior or branch_override.get("endpoint_overwrite_behavior") or af_cfg.get("endpoint_overwrite_behavior") or "OVERWRITE_EXISTING")
+    schema_overwrite = str(branch_override.get("schema_overwrite_behavior") or af_cfg.get("schema_overwrite_behavior") or "OVERWRITE_EXISTING")
+    api_base = args.api_base or str(branch_override.get("api_base") or af_cfg.get("api_base") or "https://api.apifox.com")
     api_version = str(af_cfg.get("api_version") or "2024-03-28")
-    update_folder = bool(af_cfg.get("update_folder_of_changed_endpoint", True))
+    update_folder = bool(branch_override.get("update_folder_of_changed_endpoint", af_cfg.get("update_folder_of_changed_endpoint", True)))
 
     rc, result = sync_apifox_openapi(
         openapi_text=openapi_text,
@@ -2242,6 +2260,8 @@ def main() -> int:
     p_apx.add_argument("--folder-id", type=int)
     p_apx.add_argument("--branch-id", type=int)
     p_apx.add_argument("--module-id", type=int)
+    p_apx.add_argument("--git-branch")
+    p_apx.add_argument("--require-branch-target", action="store_true")
     p_apx.add_argument("--overwrite-behavior")
     p_apx.add_argument("--delete-unmatched", dest="delete_unmatched", action="store_true", default=None)
     p_apx.add_argument("--no-delete-unmatched", dest="delete_unmatched", action="store_false")
