@@ -561,6 +561,7 @@ def sync_apifox_openapi(
     api_version: str = "2024-03-28",
     target_endpoint_folder_id: int | None = None,
     target_branch_id: int | None = None,
+    module_id: int | None = None,
     endpoint_overwrite_behavior: str = "OVERWRITE_EXISTING",
     schema_overwrite_behavior: str = "OVERWRITE_EXISTING",
     update_folder_of_changed_endpoint: bool = True,
@@ -579,6 +580,8 @@ def sync_apifox_openapi(
         options["targetEndpointFolderId"] = int(target_endpoint_folder_id)
     if target_branch_id is not None and int(target_branch_id) > 0:
         options["targetBranchId"] = int(target_branch_id)
+    if module_id is not None and int(module_id) > 0:
+        options["moduleId"] = int(module_id)
 
     payload = {"input": openapi_text, "options": options}
     if dry_run:
@@ -589,6 +592,8 @@ def sync_apifox_openapi(
         data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
         method="POST",
         headers={
+            # 显式指定标准 User-Agent：默认 Python-urllib/* 会被 api.apifox.com 前置 WAF 静默拦截为假 201 空体
+            "User-Agent": "apifox-sync-cli/1.0",
             "X-Apifox-Api-Version": api_version,
             "Authorization": f"Bearer {token}",
             "Content-Type": "application/json",
@@ -598,10 +603,30 @@ def sync_apifox_openapi(
     try:
         with urllib.request.urlopen(req, timeout=60) as resp:
             raw_body = resp.read().decode("utf-8", "replace")
+            content_type = str(resp.headers.get("Content-Type") or "")
+            if not raw_body.strip():
+                return 1, {
+                    "status": resp.status,
+                    "content_type": content_type,
+                    "url": url,
+                    "error": "Apifox 返回空响应体（可能被前置 WAF 拦截，未真正送达应用服务）",
+                }
             try:
                 body_json = json.loads(raw_body)
             except Exception:
-                body_json = {"raw": raw_body[:500]}
+                return 1, {
+                    "status": resp.status,
+                    "content_type": content_type,
+                    "url": url,
+                    "error": "Apifox 返回非 JSON 响应（可能被网关或 WAF 拦截）",
+                    "raw": raw_body[:500],
+                }
+            if not isinstance(body_json, dict) or body_json.get("success") is False or "errorCode" in body_json:
+                return 1, {"status": resp.status, "url": url, "error": body_json}
+            data = body_json.get("data") if isinstance(body_json.get("data"), dict) else {}
+            counters = data.get("counters") if isinstance(data.get("counters"), dict) else {}
+            if data.get("errors") or int(counters.get("endpointFailed") or 0) > 0:
+                return 1, {"status": resp.status, "url": url, "response": body_json}
             return 0, {"status": resp.status, "url": url, "response": body_json}
     except urllib.error.HTTPError as exc:
         err_text = exc.read().decode("utf-8", "replace")[:800]

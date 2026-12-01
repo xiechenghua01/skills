@@ -150,6 +150,14 @@
 
 ---
 
+## 17. Apifox Open API 因默认 `Python-urllib` 请求头被 WAF 返回假 `201` 空响应
+
+**病征**：使用 Python 标准库 `urllib.request` 调用 `https://api.apifox.com/v1/projects/{projectId}/import-openapi` 时，HTTP 返回看似正常的 `201` 且响应体为空（`Content-Type: text/html; Content-Length: 0`），Apifox 项目内接口却未更新。
+**根因**：Apifox 服务前置 WAF 拦截了默认的 `User-Agent: Python-urllib/*`，直接返回空体 `201` 而未转发至后端（而同参数带常规 `User-Agent` 或 `curl` 可直达应用服务并返回 `{"data":{"counters":{...}}}` 或 JSON 报错）。
+**防复发**：`sync_apifox_openapi` 显式设置 `User-Agent: apifox-sync-cli/1.0`；同时强制校验响应体必须是含 JSON 对象的有效响应且无 `errors` / `endpointFailed`，遇到空响应或 `text/html` 直接返回非零退出码阻断流水线。
+
+---
+
 ## 冻结决策（别再翻案）
 
 这三条被质疑过多次，结论已定，不要再改：

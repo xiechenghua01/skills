@@ -1327,11 +1327,18 @@ class LifecycleAndValidationTests(unittest.TestCase):
                         self.end_headers()
                         self.wfile.write(b'{"error":"unauthorized"}')
                         return
+                    if self.headers.get("Authorization") == "Bearer fake-waf-201":
+                        self.send_response(201)
+                        self.send_header("Content-Type", "text/html")
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return
                     captured.append(
                         {
                             "path": self.path,
                             "auth": self.headers.get("Authorization"),
                             "ver": self.headers.get("X-Apifox-Api-Version"),
+                            "ua": self.headers.get("User-Agent"),
                             "body": body,
                         }
                     )
@@ -1385,12 +1392,27 @@ class LifecycleAndValidationTests(unittest.TestCase):
                 self.assertEqual(captured[0]["path"], "/v1/projects/98765/import-openapi?locale=zh-CN")
                 self.assertEqual(captured[0]["auth"], "Bearer tok-abc-123")
                 self.assertEqual(captured[0]["ver"], "2024-03-28")
+                self.assertEqual(captured[0]["ua"], "apifox-sync-cli/1.0")
                 sent_body = captured[0]["body"]
                 assert isinstance(sent_body, dict)
                 self.assertEqual(sent_body["options"]["endpointOverwriteBehavior"], "OVERWRITE_EXISTING")
                 self.assertFalse(sent_body["options"]["deleteUnmatchedResources"])
                 parsed_input = json.loads(sent_body["input"])
                 self.assertEqual(len(parsed_input["paths"]), 4)
+
+                waf_proc = run_tool(
+                    "openapi_lifecycle.py",
+                    "sync-apifox",
+                    "--project-dir",
+                    str(proj),
+                    "--apifox-project-id",
+                    "98765",
+                    "--api-base",
+                    f"http://127.0.0.1:{port}",
+                    env={"APIFOX_ACCESS_TOKEN": "fake-waf-201"},
+                )
+                self.assertEqual(waf_proc.returncode, 1)
+                self.assertIn("空响应体", waf_proc.stdout)
 
                 fail_proc = run_tool(
                     "openapi_lifecycle.py",

@@ -1906,6 +1906,7 @@ def cmd_sync_apifox(args: argparse.Namespace) -> int:
 
     folder_id = args.folder_id if args.folder_id is not None else af_cfg.get("target_endpoint_folder_id")
     branch_id = args.branch_id if args.branch_id is not None else af_cfg.get("target_branch_id")
+    module_id = args.module_id if args.module_id is not None else af_cfg.get("module_id")
     delete_unmatched = (
         bool(args.delete_unmatched)
         if args.delete_unmatched is not None
@@ -1925,6 +1926,7 @@ def cmd_sync_apifox(args: argparse.Namespace) -> int:
         api_version=api_version,
         target_endpoint_folder_id=folder_id,
         target_branch_id=branch_id,
+        module_id=module_id,
         endpoint_overwrite_behavior=overwrite,
         schema_overwrite_behavior=schema_overwrite,
         update_folder_of_changed_endpoint=update_folder,
@@ -2239,6 +2241,7 @@ def main() -> int:
     p_apx.add_argument("--api-base")
     p_apx.add_argument("--folder-id", type=int)
     p_apx.add_argument("--branch-id", type=int)
+    p_apx.add_argument("--module-id", type=int)
     p_apx.add_argument("--overwrite-behavior")
     p_apx.add_argument("--delete-unmatched", dest="delete_unmatched", action="store_true", default=None)
     p_apx.add_argument("--no-delete-unmatched", dest="delete_unmatched", action="store_false")
