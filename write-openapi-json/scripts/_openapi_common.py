@@ -456,6 +456,99 @@ def has_chinese(value: Any) -> bool:
     return isinstance(value, str) and bool(CHINESE.search(value))
 
 
+# 只重复字段名或这些通用词的说明，等于没写业务含义。
+GENERIC_WORDS = (
+    "字段", "参数", "名称", "类型", "数据", "返回", "响应", "信息",
+    "内容", "对象", "数组", "列表", "字符串", "整数", "数字", "数值", "枚举", "布尔",
+)
+_UNSET = object()
+
+
+def description_has_business_meaning(description: str) -> bool:
+    """去掉通用词后仍剩至少两个字，才算说明了业务含义。"""
+    remaining = re.sub(r"[^\u3400-\u9fff]", "", description)
+    for word in GENERIC_WORDS:
+        remaining = remaining.replace(word, "")
+    return len(remaining) >= 2
+
+
+def _enum_value_in_description(value: Any, description: str) -> bool:
+    """检查单个非空/非布尔枚举值是否在中文 description 中有对应提及。"""
+    if isinstance(value, str):
+        if value == "":
+            return '""' in description or "空" in description
+        pattern = rf"(?<![0-9A-Za-z_]){re.escape(value)}(?![0-9A-Za-z_])"
+        return bool(re.search(pattern, description))
+    if isinstance(value, (int, float)):
+        text = str(value)
+        if text.startswith("-"):
+            pattern = rf"(?<![0-9A-Za-z_]){re.escape(text)}(?![0-9A-Za-z_])"
+        else:
+            pattern = rf"(?<![0-9A-Za-z_-]){re.escape(text)}(?![0-9A-Za-z_])"
+        return bool(re.search(pattern, description))
+    return str(value) in description
+
+
+def check_enum_contract(
+    schema: dict[str, Any],
+    location: str,
+    *,
+    description: Any = _UNSET,
+    example: Any = _UNSET,
+    has_example: bool | None = None,
+    op_key: tuple[str, str] | None = None,
+) -> list[Issue]:
+    """校验 enum 与 example 一致性（ENUM-001）及枚举中文解释覆盖（ENUM-002）。"""
+    enum_values = schema.get("enum")
+    if not isinstance(enum_values, list) or not enum_values:
+        return []
+
+    issues: list[Issue] = []
+
+    if has_example is None:
+        has_ex = "example" in schema
+        ex_val = schema.get("example")
+    else:
+        has_ex = has_example
+        ex_val = None if example is _UNSET else example
+
+    if has_ex:
+        if ex_val is None and schema_type_is(schema, "null"):
+            pass
+        elif not any(type(v) is type(ex_val) and v == ex_val for v in enum_values):
+            issues.append(
+                Issue(
+                    "ENUM-001",
+                    f"{location} 的 example ({ex_val!r}) 不在 enum 取值范围 {enum_values!r} 内（或类型不一致）",
+                    severity="error",
+                    op_key=op_key,
+                )
+            )
+
+    desc = schema.get("description") if description is _UNSET else description
+    if isinstance(desc, str) and has_chinese(desc) and description_has_business_meaning(desc):
+        missing: list[Any] = []
+        for v in enum_values:
+            if v is None or isinstance(v, bool):
+                continue
+            if not _enum_value_in_description(v, desc):
+                missing.append(v)
+        if missing:
+            preview = ", ".join(repr(x) for x in missing[:8])
+            suffix = " 等" if len(missing) > 8 else ""
+            issues.append(
+                Issue(
+                    "ENUM-002",
+                    f"{location} 的 description 未覆盖全部 enum 取值（缺少说明: {preview}{suffix}），"
+                    "请核对代码枚举全集并补全中文含义",
+                    severity="hint",
+                    op_key=op_key,
+                )
+            )
+
+    return issues
+
+
 def schema_type_is(schema: dict[str, Any], expected: str) -> bool:
     """OpenAPI 3.1 的类型可以是字符串或数组（如 ["string", "null"]）。"""
     schema_type = schema.get("type")

@@ -54,11 +54,12 @@ python3 <skill 目录>/scripts/validate_openapi_response_contract.py --json <文
 
 脚本能抓的交给脚本（包括 `JSON-002` 重复键、`DUP-001` 跨文件重复、`OP-008` 废弃缺说明），抓不到的四类靠人：
 
-| 脚本抓不到 | 怎么判 |
+| 脚本抓不到（或只发 hint） | 怎么判 |
 |---|---|
-| 字段与代码是否一致 | 按项目技术栈追码核对，不看旧文档 |
-| 描述是否有业务与异常含义 | 只写字段名算不合格；需含前置依赖与业务异常分支 |
-| 枚举是否完整 | 对照代码里的常量与判断分支，含 `null` 与历史兼容值 |
+| 字段/分支语义与代码是否一致 | 按项目技术栈追码核对所有条件赋值与早退分支，不看旧文档、不以单个入参字段代替整接口语义 |
+| 枚举/业务码是否过时或漏项 | 全局追踪 `code`/`status`/`type`/`block_code` 全部赋值点，与契约 `enum` 及中文含义做集合对比 |
+| 描述是否有前端接入与异常含义 | 普通接口写清入口与时机；多入口/预检/含 `can_*` 或 `block_code` 接口须核对入口矩阵、重调纪律、「不负责什么」及 HTTP 200 软阻断处理；不凭后端防御分支编造 UI 入口 |
+| 同控制器关联接口是否同步 | 查 `index` 盘点同控制器/同 Service 的预检、查询、提交接口，检查是否只改了主流程接口而遗漏预检/查询接口 |
 | 范围与目录是否正确 | `tags[0]` 业务分组一致；路径清单与指定范围逐条对 |
 
 输出一张清单，不要散文：
@@ -106,11 +107,14 @@ python3 <skill 目录>/scripts/openapi_lifecycle.py remove-op \
 
 手改或原子修订都必须遵守：
 
+- **单接口问题整接口校准纪律**：因联调报错或线上问题修订单接口时，**禁止只修报错的那一个字段就收工**——必须同步复核该接口的全部入参组合条件、条件字段在不同入口/早退分支的语义、全部业务码 `enum` 取值与 `operation.description` 的使用场景/调用时机。
+- **同控制器/同 Service 联动核查**：若改动涉及核心 Service 业务流调整（如新增流程、开放新入口），须先跑 `index` 列出同控制器/同 Service 关联接口（如 `createOptions`、`template`、`detail`、`save`），逐一核对是否需要同步校准。
+
 | 改动 | 额外约束 |
 |---|---|
 | 补字段 | 必须回代码确认类型、必填、可空、枚举取值；不能凭接口名推测 |
-| 改描述 | 写清业务含义、单位、枚举、条件必填与前置依赖/异常分支；提醒 Apifox 默认覆盖导入以同步文案 |
-| 改 schema | 可空与必填同步改；`const` 与 `example` 的类型和值必须一起改 |
+| 改描述 | 写清业务含义、使用位置与调用时机、单位、枚举、条件必填与前置依赖/异常分支（含 HTTP 200 软阻断）；提醒 Apifox 默认覆盖导入以同步文案 |
+| 改 schema / enum | 可空与必填同步改；`const` / `enum` 与 `example` 的类型和值必须一起改，并同步更新中文解释 |
 | 废弃接口 | 优先使用 `deprecate-op` 标 `deprecated: true` 并写 `### 废弃说明`；仅经确认老客户端下线后才物理移除 |
 | 改路径 | 同文件与跨文件均不得重复；路径参数名与 `parameters` 一致 |
 
@@ -143,12 +147,12 @@ python3 <skill 目录>/scripts/openapi_lifecycle.py remove-op \
    即使中间经历了文件拆分或模块搬迁，也能精确产出字段级**改前 → 改后**变化（含参数必填、类型、枚举、字段解释文案、接口 `description` 变更行）、新标废弃及存量待清理废弃提醒。
 3. **生成三通道交付物与发版收口**：
    - 面向人看全量（UI）：`export-full`（合并全量包）+ `export-docs`（自包含 Scalar + 离线零依赖回退页 `index.html`）；主干合入后用 `sync-apifox` 自动推送到 Apifox 根目录（开发分支勿直推共用 Apifox 主目录）；
-   - 面向前端 Agent 边开发边联调：`export-agent-sync --project-dir <项目目录> [--base main] [--since <last_commit>]`（产出 `diff-vs-base.md`、`diff.json`、`changed-ops.openapi.json` 及 `--since` 本轮增量包，几十 KB 控上下文）；
+   - 面向前端 Agent 边开发边联调：`export-agent-sync --project-dir <项目目录> [--base main] [--since <last_commit>]`（产出 `diff-vs-base.md`、`diff.json`、`changed-ops.openapi.json` 及 `--since` 本轮增量包，几十 KB 控上下文，并在 `diff-vs-base.md` 中自动摘录「使用场景与调用时机」、软阻断/关键枚举要点与关联历史文档同步提醒，减少源码仓独立手写联调通知导致的双真相源漂移）；
    - 内部批次包：`export-batch --project-dir <项目目录> --batch <版本号>`；
    - 外部第三方开放包：`export-partner --project-dir <项目目录> --all`（按 `partners/<id>.json` 显式白名单裁剪并剥离内部备注与内部版本 tags，产出独立 JSON + `INTEGRATION.md`）；
    - 刷新入口目录：`gen-readme --project-dir <项目目录> --repo-root <契约仓根目录>`；
    - 正式发版合入基线时：`release-batch --project-dir <项目目录> --batch <版本号>`（自动校验并把清单从 `draft` 转为 `released`、推进 `project.json`，打印建议的手动 Git 命令）。
-4. **交付说明固定要素**：改动范围与版本标签处理（大版本 vs commit 补漏）、`compare-issues` 结果、拆分守恒或导出摘要、仍待确认的缺口（不自动执行 `git commit`/`push`）。
+4. **交付说明固定要素**：改动范围与版本标签处理（大版本 vs commit 补漏）、`compare-issues` 结果、拆分守恒或导出摘要、同控制器关联接口联动核查结论、**与最新代码/契约冲突的源码仓关联文档清单**（如历史基线、计划文档或旧版联调文档）、仍待确认的缺口（不自动执行 `git commit`/`push`）。
 
 ---
 

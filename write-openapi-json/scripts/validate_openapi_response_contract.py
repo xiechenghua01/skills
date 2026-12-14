@@ -12,22 +12,17 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from _openapi_common import Issue, has_chinese, iter_operations, load_document, run_cli
-
-COMBINATOR_KEYS = ("oneOf", "anyOf", "allOf")
-# 只重复字段名或这些通用词的说明，等于没写业务含义。
-GENERIC_WORDS = (
-    "字段", "参数", "名称", "类型", "数据", "返回", "响应", "信息",
-    "内容", "对象", "数组", "列表", "字符串", "整数", "数字", "数值", "枚举", "布尔",
+from _openapi_common import (
+    Issue,
+    check_enum_contract,
+    description_has_business_meaning,
+    has_chinese,
+    iter_operations,
+    load_document,
+    run_cli,
 )
 
-
-def description_has_business_meaning(description: str) -> bool:
-    """去掉通用词后仍剩至少两个字，才算说明了业务含义。"""
-    remaining = re.sub(r"[^\u3400-\u9fff]", "", description)
-    for word in GENERIC_WORDS:
-        remaining = remaining.replace(word, "")
-    return len(remaining) >= 2
+COMBINATOR_KEYS = ("oneOf", "anyOf", "allOf")
 
 
 def check_description(
@@ -80,6 +75,7 @@ def check_response_schema(
         return [Issue("RES-007", f"{location} 必须是 schema 对象", op_key=op_key)]
 
     issues = check_const_example(schema, location, op_key=op_key)
+    issues.extend(check_enum_contract(schema, location, op_key=op_key))
 
     properties = schema.get("properties")
     if isinstance(properties, dict):

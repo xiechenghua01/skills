@@ -14,6 +14,8 @@ from typing import Any
 from _openapi_common import (
     SUPPORTED_BODY_MEDIA_TYPES,
     Issue,
+    check_enum_contract,
+    description_has_business_meaning,
     find_binary_field,
     has_chinese,
     iter_operations,
@@ -88,6 +90,8 @@ def check_schema_metadata(
     if schema.get("format") == "binary" and not schema_type_is(schema, "string"):
         issues.append(Issue("REQ-019", f"{location} 的 binary 字段 type 必须是 string", op_key=op_key))
 
+    issues.extend(check_enum_contract(schema, location, op_key=op_key))
+
     properties = schema.get("properties")
     if isinstance(properties, dict):
         for name, child in properties.items():
@@ -95,16 +99,36 @@ def check_schema_metadata(
             if not isinstance(child, dict):
                 issues.append(Issue("REQ-016", f"{child_location} 必须是对象", op_key=op_key))
                 continue
-            if not has_chinese(child.get("description")):
+            child_desc = child.get("description")
+            if not has_chinese(child_desc):
                 issues.append(Issue("REQ-018", f"{child_location} 缺少中文 description", op_key=op_key))
+            elif isinstance(child_desc, str) and not description_has_business_meaning(child_desc):
+                issues.append(
+                    Issue(
+                        "REQ-023",
+                        f"{child_location} 的 description 缺少业务含义，不能只重复字段名或通用词",
+                        severity="hint",
+                        op_key=op_key,
+                    )
+                )
             if "example" not in child:
                 issues.append(Issue("REQ-017", f"{child_location} 缺少字段级 example", op_key=op_key))
             issues.extend(check_schema_metadata(child, child_location, op_key=op_key))
 
     add_props = schema.get("additionalProperties")
     if isinstance(add_props, dict):
-        if not has_chinese(add_props.get("description")):
+        add_desc = add_props.get("description")
+        if not has_chinese(add_desc):
             issues.append(Issue("REQ-018", f"{location}.additionalProperties 缺少中文 description", op_key=op_key))
+        elif isinstance(add_desc, str) and not description_has_business_meaning(add_desc):
+            issues.append(
+                Issue(
+                    "REQ-023",
+                    f"{location}.additionalProperties 的 description 缺少业务含义，不能只重复字段名或通用词",
+                    severity="hint",
+                    op_key=op_key,
+                )
+            )
         issues.extend(check_schema_metadata(add_props, f"{location}.additionalProperties", op_key=op_key))
 
     items = schema.get("items")
@@ -221,14 +245,37 @@ def validate(path: Path) -> list[Issue]:
             if not isinstance(parameter, dict):
                 issues.append(Issue("PARAM-002", f"{parameter_location} 必须是对象", op_key=op_key))
                 continue
-            if not has_chinese(parameter.get("description")):
+            raw_param_desc = parameter.get("description")
+            if not has_chinese(raw_param_desc):
                 issues.append(Issue("PARAM-003", f"{parameter_location} 缺少中文 description", op_key=op_key))
+            elif isinstance(raw_param_desc, str) and not description_has_business_meaning(raw_param_desc):
+                issues.append(
+                    Issue(
+                        "PARAM-006",
+                        f"{parameter_location} 的 description 缺少业务含义，不能只重复参数名或通用词",
+                        severity="hint",
+                        op_key=op_key,
+                    )
+                )
             schema = parameter.get("schema", {})
             if not isinstance(schema, dict):
                 issues.append(Issue("PARAM-004", f"{parameter_location}.schema 必须是对象", op_key=op_key))
                 continue
             if "example" not in parameter and "example" not in schema:
                 issues.append(Issue("PARAM-005", f"{parameter_location} 缺少 example", op_key=op_key))
+            param_desc = raw_param_desc if isinstance(raw_param_desc, str) else schema.get("description")
+            has_ex = ("example" in parameter) or ("example" in schema)
+            ex_val = parameter["example"] if "example" in parameter else schema.get("example")
+            issues.extend(
+                check_enum_contract(
+                    schema,
+                    parameter_location,
+                    description=param_desc,
+                    example=ex_val,
+                    has_example=has_ex,
+                    op_key=op_key,
+                )
+            )
 
         if method not in BODY_METHODS:
             continue

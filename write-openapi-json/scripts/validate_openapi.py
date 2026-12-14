@@ -54,6 +54,103 @@ AUTH_FIELD_NAMES = {
     "sign",
     "signature",
 }
+PRECHECK_ROUTE_RE = re.compile(r"(?:createoptions|precheck|checkcan|cancreate|options|eligibility)", re.IGNORECASE)
+SOFT_BLOCK_FIELD_NAMES = {
+    "can_create",
+    "can_submit",
+    "can_edit",
+    "can_delete",
+    "block_code",
+    "block_reason",
+    "allowed_types",
+    "forced_type",
+    "precheck",
+}
+_SECTION_HEADING_RE = re.compile(r"^#{2,6}\s+", re.MULTILINE)
+_USAGE_HEADING_RE = re.compile(r"^#{2,6}\s*(?:使用场景|使用位置|调用时机|入口与调用时机|适用场景)", re.MULTILINE)
+_ERR_HEADING_RE = re.compile(r"^#{2,6}\s*(?:参数校验|异常分支|校验与异常|业务阻断)", re.MULTILINE)
+
+
+def collect_response_property_names(operation: dict[str, Any]) -> list[str]:
+    """扫描 200 响应内的命中预检/软阻断关键词的字段名（排序返回）。"""
+    responses = operation.get("responses")
+    resp_200 = responses.get("200") if isinstance(responses, dict) else None
+    if not isinstance(resp_200, dict):
+        return []
+    found: set[str] = set()
+    for _, value in walk(resp_200):
+        if isinstance(value, dict):
+            props = value.get("properties")
+            if isinstance(props, dict):
+                for name in props:
+                    if isinstance(name, str) and name in SOFT_BLOCK_FIELD_NAMES:
+                        found.add(name)
+    return sorted(found)
+
+
+def check_operation_description_hints(
+    route: str,
+    operation: dict[str, Any],
+    operation_location: str,
+    op_key: tuple[str, str],
+) -> list[Issue]:
+    """按接口复杂度分层检查 operation.description 结构与前端接入/软阻断说明（DESC-001 hint）。"""
+    op_desc = operation.get("description")
+    if not isinstance(op_desc, str) or not op_desc.strip():
+        return []
+
+    has_any_section = bool(_SECTION_HEADING_RE.search(op_desc))
+    has_usage_section = bool(_USAGE_HEADING_RE.search(op_desc))
+    has_err_section = bool(_ERR_HEADING_RE.search(op_desc))
+    soft_fields = collect_response_property_names(operation)
+    is_precheck_like = bool(soft_fields) or bool(PRECHECK_ROUTE_RE.search(route))
+
+    if is_precheck_like:
+        has_usage_detail = has_usage_section or any(
+            kw in op_desc for kw in ("入口", "页面", "调用时机", "重调", "缓存")
+        )
+        has_soft_block_detail = (not soft_fields) or any(
+            kw in op_desc for kw in ("阻断", "block_code", "can_create", "can_", "HTTP 200", "200")
+        )
+        if not has_usage_detail or not has_soft_block_detail:
+            field_note = f"（检测到预检/软阻断字段: {', '.join(soft_fields)}）" if soft_fields else "（命中预检类路径）"
+            return [
+                Issue(
+                    "DESC-001",
+                    f"{operation_location}.description{field_note} 建议补齐「### 使用场景与调用时机」"
+                    "（入口×传参矩阵、何时触发/重调、不负责什么）及 HTTP 200 业务软阻断前端处理说明",
+                    severity="hint",
+                    op_key=op_key,
+                )
+            ]
+        return []
+
+    if not has_any_section:
+        return [
+            Issue(
+                "DESC-001",
+                f"{operation_location}.description 建议按固定 Markdown 小节组织"
+                "（### 业务说明 / ### 使用场景与调用时机 / ### 前置依赖 / ### 参数校验与异常分支）",
+                severity="hint",
+                op_key=op_key,
+            )
+        ]
+
+    missing_sections: list[str] = []
+    if not has_usage_section:
+        missing_sections.append("### 使用场景与调用时机")
+    if not has_err_section:
+        missing_sections.append("### 参数校验与异常分支")
+    if missing_sections:
+        return [
+            Issue(
+                "DESC-001",
+                f"{operation_location}.description 缺少推荐小节: {', '.join(missing_sections)}",
+                severity="hint",
+                op_key=op_key,
+            )
+        ]
+    return []
 
 
 def walk(value: Any, location: str = "$"):
@@ -244,6 +341,8 @@ def validate(path: Path) -> list[Issue]:
             if not isinstance(operation.get("description"), str) or not operation["description"].strip():
                 issues.append(Issue("OP-004", f"{operation_location}.description 必须是非空字符串", op_key=op_key))
             deprecated = operation.get("deprecated")
+            if deprecated is not True:
+                issues.extend(check_operation_description_hints(route, operation, operation_location, op_key))
             if not isinstance(deprecated, bool):
                 issues.append(Issue("OP-005", f"{operation_location}.deprecated 必须是布尔值 (true/false)", op_key=op_key))
             elif deprecated is True:

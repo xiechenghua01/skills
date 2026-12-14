@@ -1845,6 +1845,273 @@ class LifecycleAndValidationTests(unittest.TestCase):
             self.assertEqual(saved_feat["paths"]["/demo/create"]["post"]["x-apifox-maintainer"], "小米")
             self.assertEqual(saved_feat["paths"]["/demo/dropLegacy"]["delete"]["x-apifox-status"], "obsolete")
 
+    def test_enum_and_description_contract_rules(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+
+            # 1) ENUM-001 (error): bad example / bool-vs-int mismatch; nullable null example passes
+            bad_enum_op = make_min_op(
+                "枚举校验失败样例",
+                "巡检管理",
+                desc=(
+                    "### 业务说明\n枚举测试。\n\n"
+                    "### 使用场景与调用时机\n页面加载时调用。\n\n"
+                    "### 前置依赖\n- 无\n\n"
+                    "### 参数校验与异常分支\n- 校验失败返回提示。"
+                ),
+            )
+            bad_enum_op["parameters"] = [
+                {
+                    "name": "status",
+                    "in": "query",
+                    "description": "启用状态：0-停用，1-启用",
+                    "required": False,
+                    "example": True,  # bool True must NOT match int 1!
+                    "schema": {"type": "integer", "enum": [0, 1]},
+                },
+                {
+                    "name": "mode",
+                    "in": "query",
+                    "description": "mode 参数",  # generic only -> PARAM-006 hint
+                    "required": False,
+                    "example": "fast",
+                    "schema": {"type": "string"},
+                },
+            ]
+            bad_enum_op["requestBody"] = {
+                "required": True,
+                "content": {
+                    "application/json": {
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "state": {
+                                    "type": "string",
+                                    "description": "任务状态：active-启用（仅说明 active）",  # missing inactive -> ENUM-002
+                                    "enum": ["active", "inactive"],
+                                    "example": "unknown",  # ENUM-001
+                                },
+                                "title": {
+                                    "type": "string",
+                                    "description": "title 字段",  # generic only -> REQ-023 hint
+                                    "example": "t1",
+                                },
+                            },
+                            "required": ["state", "title"],
+                        },
+                        "example": {"state": "unknown", "title": "t1"},
+                    }
+                },
+            }
+            bad_enum_op["responses"]["200"]["content"]["application/json"]["schema"]["properties"]["data"] = {
+                "type": "object",
+                "description": "响应业务结果对象",
+                "properties": {
+                    "block_code": {
+                        "type": ["string", "null"],
+                        "description": "阻断码：drone_required-未选机（未覆盖另一个枚举）",
+                        "enum": ["drone_required", "drone_occupied"],
+                        "example": "old_code",  # ENUM-001
+                    },
+                    "kind": {
+                        "type": "integer",
+                        "description": "类型说明：10-特殊，-1-历史",  # 10/-1 must NOT match enum 1!
+                        "enum": [1, 10, -1],
+                        "example": 1,
+                    },
+                    "nullable_flag": {
+                        "type": ["integer", "null"],
+                        "description": "可空标志：0-否，1-是",
+                        "enum": [0, 1],
+                        "example": None,
+                    },
+                },
+                "required": ["block_code", "kind", "nullable_flag"],
+            }
+            p_bad = tmp_dir / "enum-bad.openapi.json"
+            p_bad.write_text(
+                lc.dump_openapi_json(
+                    lc.build_openapi_wrapper({}, "EnumBad", "Desc", "1.0.0", {"/inspection/createOptions": {"post": bad_enum_op}})
+                ),
+                encoding="utf-8",
+            )
+            pr_struct = run_tool("validate_openapi.py", "--json", str(p_bad))
+            self.assertEqual(pr_struct.returncode, 0, pr_struct.stdout + pr_struct.stderr)
+            struct_issues = json.loads(pr_struct.stdout)["files"][0]["issues"]
+            self.assertTrue(any(i["code"] == "DESC-001" and i["severity"] == "hint" for i in struct_issues))
+
+            pr_req = run_tool("validate_openapi_request_contract.py", "--json", str(p_bad))
+            self.assertEqual(pr_req.returncode, 1)
+            req_issues = json.loads(pr_req.stdout)["files"][0]["issues"]
+            self.assertEqual(len([i for i in req_issues if i["code"] == "ENUM-001" and i["severity"] == "error"]), 2)
+            self.assertTrue(any(i["code"] == "ENUM-002" and i["severity"] == "hint" and "inactive" in i["message"] for i in req_issues))
+            self.assertTrue(any(i["code"] == "PARAM-006" and i["severity"] == "hint" for i in req_issues))
+            self.assertTrue(any(i["code"] == "REQ-023" and i["severity"] == "hint" for i in req_issues))
+
+            pr_resp = run_tool("validate_openapi_response_contract.py", "--json", str(p_bad))
+            self.assertEqual(pr_resp.returncode, 1)
+            resp_issues = json.loads(pr_resp.stdout)["files"][0]["issues"]
+            enum1_resp = [i for i in resp_issues if i["code"] == "ENUM-001" and i["severity"] == "error"]
+            self.assertEqual(len(enum1_resp), 1)
+            self.assertIn("block_code", enum1_resp[0]["message"])
+            # nullable_flag with example: None must NOT trigger ENUM-001
+            self.assertFalse(any("nullable_flag" in i["message"] for i in enum1_resp))
+            # kind must report missing explanation for 1 (not fooled by 10 or -1)
+            self.assertTrue(any(i["code"] == "ENUM-002" and "kind" in i["message"] and "1" in i["message"] for i in resp_issues))
+
+            # 2) Clean precheck operation with full four-section description + complete enum descriptions -> 0 errors & 0 hints
+            good_op = make_min_op(
+                "检查单新建预检",
+                "巡检管理",
+                desc=(
+                    "### 业务说明\n"
+                    "检查单新建前的一次性预检；不负责航空器列表下拉（请调 /drone/index）。\n\n"
+                    "### 使用场景与调用时机\n"
+                    "模块列表页自主入口或航班详情页放行前入口点新建时调用；每次切换 SN 或类型必重调。\n\n"
+                    "### 前置依赖\n- 无\n\n"
+                    "### 参数校验与异常分支\n"
+                    "- HTTP 200 业务软阻断：can_create=false 时按 block_code 提示阻断原因，不作请求错误。"
+                ),
+            )
+            good_op["parameters"] = [
+                {
+                    "name": "status",
+                    "in": "query",
+                    "description": "启用状态：0-停用，1-启用",
+                    "required": False,
+                    "example": 1,
+                    "schema": {"type": "integer", "enum": [0, 1]},
+                }
+            ]
+            good_op["responses"]["200"]["content"]["application/json"]["schema"]["properties"]["data"] = {
+                "type": "object",
+                "description": "预检返回状态与阻断结果",
+                "properties": {
+                    "can_create": {"type": "boolean", "description": "是否允许创建", "example": True},
+                    "block_code": {
+                        "type": ["string", "null"],
+                        "description": "阻断标识：drone_required-未选航空器，drone_occupied-航空器被占用",
+                        "enum": ["drone_required", "drone_occupied"],
+                        "example": "drone_required",
+                    },
+                },
+                "required": ["can_create", "block_code"],
+            }
+            p_good = tmp_dir / "enum-good.openapi.json"
+            p_good.write_text(
+                lc.dump_openapi_json(
+                    lc.build_openapi_wrapper({}, "EnumGood", "Desc", "1.0.0", {"/inspection/createOptions": {"get": good_op}})
+                ),
+                encoding="utf-8",
+            )
+            for script in ("validate_openapi.py", "validate_openapi_request_contract.py", "validate_openapi_response_contract.py"):
+                res_p = run_tool(script, "--json", str(p_good))
+                self.assertEqual(res_p.returncode, 0, res_p.stdout + res_p.stderr)
+                parsed = json.loads(res_p.stdout)
+                self.assertEqual(parsed["files"][0]["issues"], [], f"{script} unexpected issues: {parsed}")
+
+    def test_agent_sync_extracts_usage_guidance_and_soft_block_summary(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "contracts"
+            self.assertEqual(
+                run_tool(
+                    "openapi_lifecycle.py",
+                    "init-project",
+                    "--repo-root",
+                    str(repo),
+                    "--project-id",
+                    "ops-portal",
+                    "--display-name",
+                    "运营管控",
+                    "--latest-version",
+                    "v1.0.0",
+                ).returncode,
+                0,
+            )
+            proj = repo / "projects" / "ops-portal"
+            mod_file = proj / "modules" / "drone" / "precheck.openapi.json"
+            mod_file.parent.mkdir(parents=True, exist_ok=True)
+
+            base_precheck = make_min_op(
+                "新建预检",
+                "检查单管理",
+                ["v1.0.0"],
+                desc="### 业务说明\n旧版预检说明。\n\n### 前置依赖\n- 无\n\n### 参数校验与异常分支\n- 参数错误返回 422。",
+            )
+            base_precheck["responses"]["200"]["content"]["application/json"]["schema"]["properties"]["data"] = {
+                "type": "object",
+                "description": "预检输出对象",
+                "properties": {
+                    "can_create": {"type": "boolean", "description": "是否可新建", "example": True},
+                    "block_code": {
+                        "type": ["string", "null"],
+                        "description": "阻断码：drone_required-未选机",
+                        "enum": ["drone_required"],
+                        "example": "drone_required",
+                    },
+                },
+                "required": ["can_create", "block_code"],
+            }
+            mod_file.write_text(
+                lc.dump_openapi_json(
+                    lc.build_openapi_wrapper({}, "检查单", "预检", "v1.0.0", {"/drone/createOptions": {"get": base_precheck}})
+                ),
+                encoding="utf-8",
+            )
+            subprocess.run(["git", "-C", str(repo), "init", "-b", "main"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo), "config", "user.name", "Tester"], check=True)
+            subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@example.local"], check=True)
+            subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "-m", "main baseline"], check=True, capture_output=True)
+
+            subprocess.run(["git", "-C", str(repo), "checkout", "-b", "feat/v1.1.0"], check=True, capture_output=True)
+            doc = lc.load_json_file(mod_file)
+            mod_op = doc["paths"]["/drone/createOptions"]["get"]
+            mod_op["description"] = (
+                "### 业务说明\n点新建前预检；不负责航空器下拉数据源。\n\n"
+                "### 使用场景与调用时机\n检查单列表页自主入口或航班详情页放行前入口点新建时调用；每次切换 SN 必须重调。\n\n"
+                "### 前置依赖\n- 自主入口须先调 /drone/index 选 SN。\n\n"
+                "### 参数校验与异常分支\n- HTTP 200 软阻断：can_create=false 时按 block_code 引导用户处理。"
+            )
+            mod_op["responses"]["200"]["content"]["application/json"]["schema"]["properties"]["data"]["properties"]["block_code"]["enum"] = [
+                "drone_required",
+                "drone_occupied",
+            ]
+            mod_op["responses"]["200"]["content"]["application/json"]["schema"]["properties"]["data"]["properties"]["block_code"]["description"] = (
+                "阻断码：drone_required-未选机，drone_occupied-被他班占用"
+            )
+            new_op = make_min_op(
+                "获取检查单模板",
+                "检查单管理",
+                ["v1.1.0"],
+                desc=(
+                    "### 业务说明\n拉取检查单模板。\n\n"
+                    "### 使用场景与调用时机\n预检通过后打开填报页时调用。\n\n"
+                    "### 前置依赖\n- 先调 /drone/createOptions 确认可建类型。\n\n"
+                    "### 参数校验与异常分支\n- 机型无模板返回提示。"
+                ),
+            )
+            doc["paths"]["/drone/template"] = {"get": new_op}
+            mod_file.write_text(lc.dump_openapi_json(doc), encoding="utf-8")
+
+            sync_proc = run_tool("openapi_lifecycle.py", "export-agent-sync", "--project-dir", str(proj), "--base", "main")
+            self.assertEqual(sync_proc.returncode, 0, sync_proc.stdout + sync_proc.stderr)
+            sync_dir = proj / "exports" / "agent-sync" / "worktree"
+            diff_md = (sync_dir / "diff-vs-base.md").read_text(encoding="utf-8")
+            diff_json = json.loads((sync_dir / "diff.json").read_text(encoding="utf-8"))
+
+            self.assertIn("使用场景与调用时机", diff_md)
+            self.assertIn("预检通过后打开填报页时调用", diff_md)
+            self.assertIn("最新使用场景与调用时机（供联调对照）", diff_md)
+            self.assertIn("检查单列表页自主入口或航班详情页放行前入口点新建时调用", diff_md)
+            self.assertIn("不负责航空器下拉数据源", diff_md)
+            self.assertIn("最新软阻断/关键枚举摘要", diff_md)
+            self.assertIn("block_code", diff_md)
+            self.assertIn("联调消费与关联文档同步提醒", diff_md)
+
+            self.assertIn("consumer_guidance", diff_json["added"][0])
+            self.assertIn("consumer_guidance", diff_json["modified"][0])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

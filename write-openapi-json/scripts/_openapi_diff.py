@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import difflib
 import json
+import re
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -275,6 +276,138 @@ def _op_collab_meta(op: dict[str, Any]) -> dict[str, str]:
     return meta
 
 
+SOFT_BLOCK_FIELDS = {
+    "can_create",
+    "can_submit",
+    "can_edit",
+    "can_delete",
+    "block_code",
+    "block_reason",
+    "allowed_types",
+    "forced_type",
+    "precheck",
+}
+_MD_HEADING_RE = re.compile(r"^#{2,6}\s+(.+?)\s*$")
+_USAGE_SECTION_TITLE_RE = re.compile(r"(?:使用场景|使用位置|调用时机|入口与调用时机|适用场景)")
+_ERR_SECTION_TITLE_RE = re.compile(r"(?:参数校验|异常分支|校验与异常|业务阻断)")
+
+
+def extract_markdown_sections(text: str) -> list[tuple[str, str]]:
+    """按 Markdown 二至六级标题拆出 (标题, 正文) 列表。"""
+    sections: list[tuple[str, str]] = []
+    cur_title: str | None = None
+    buf: list[str] = []
+    for line in text.splitlines():
+        m = _MD_HEADING_RE.match(line.strip())
+        if m:
+            if cur_title is not None:
+                sections.append((cur_title, "\n".join(buf).strip()))
+            cur_title = m.group(1).strip()
+            buf = []
+        elif cur_title is not None:
+            buf.append(line)
+    if cur_title is not None:
+        sections.append((cur_title, "\n".join(buf).strip()))
+    return sections
+
+
+def _trim_guidance_block(body: str, max_lines: int = 12, max_chars: int = 600) -> str:
+    lines = [ln.rstrip() for ln in body.splitlines()]
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    while lines and not lines[-1].strip():
+        lines.pop()
+    if not lines:
+        return ""
+    clipped = False
+    if len(lines) > max_lines:
+        lines = lines[:max_lines]
+        clipped = True
+    joined = "\n".join(lines)
+    if len(joined) > max_chars:
+        joined = joined[: max_chars - 1].rstrip()
+        clipped = True
+    return f"{joined}…" if clipped else joined
+
+
+def extract_consumer_guidance(op: dict[str, Any]) -> dict[str, Any]:
+    """提炼面向前端/联调 Agent 的「使用场景与调用时机」与软阻断/枚举要点。"""
+    desc = str(op.get("description") or "").strip()
+    sections = extract_markdown_sections(desc) if desc else []
+
+    usage_summary = ""
+    biz_body = ""
+    err_body = ""
+    for title, body in sections:
+        if not usage_summary and _USAGE_SECTION_TITLE_RE.search(title):
+            usage_summary = _trim_guidance_block(body, max_lines=12, max_chars=600)
+        elif not biz_body and "业务说明" in title:
+            biz_body = body
+        elif not err_body and _ERR_SECTION_TITLE_RE.search(title):
+            err_body = body
+
+    if not usage_summary and biz_body:
+        usage_summary = _trim_guidance_block(biz_body, max_lines=3, max_chars=240)
+
+    if biz_body:
+        not_resp_lines = [
+            ln.strip()
+            for ln in biz_body.splitlines()
+            if ln.strip() and any(kw in ln for kw in ("不负责", "不是", "不提供"))
+        ]
+        for ln in not_resp_lines:
+            if ln not in usage_summary:
+                usage_summary = f"{usage_summary}\n{ln}".strip() if usage_summary else ln
+
+    soft_block_notes: list[str] = []
+    seen_notes: set[str] = set()
+
+    def add_note(note: str) -> None:
+        cleaned = note.strip()
+        if cleaned and cleaned not in seen_notes and len(soft_block_notes) < 6:
+            seen_notes.add(cleaned)
+            soft_block_notes.append(cleaned)
+
+    resp_200 = ((op.get("responses") or {}).get("200") or {}).get("content") or {}
+    if isinstance(resp_200, dict):
+        for mobj in resp_200.values():
+            if not isinstance(mobj, dict):
+                continue
+            flat = flatten_schema_props(mobj.get("schema"))
+            for fpath, meta in flat.items():
+                leaf = fpath.split(".")[-1].rstrip("[]")
+                if leaf not in SOFT_BLOCK_FIELDS:
+                    continue
+                enum_vals = meta.get("enum")
+                fdesc = " ".join(str(meta.get("description") or "").split())
+                if isinstance(enum_vals, list) and enum_vals:
+                    preview = ", ".join(str(x) for x in enum_vals[:6])
+                    tail = " 等" if len(enum_vals) > 6 else ""
+                    add_note(f"`{leaf}`（enum 共 {len(enum_vals)} 项：{preview}{tail}）")
+                elif fdesc:
+                    short_d = fdesc[:79] + "…" if len(fdesc) > 80 else fdesc
+                    add_note(f"`{leaf}`：{short_d}")
+
+    if err_body:
+        err_hits = 0
+        for ln in err_body.splitlines():
+            s = ln.strip().lstrip("-* ").strip()
+            if not s:
+                continue
+            if any(kw in s for kw in ("阻断", "block_code", "can_create", "HTTP 200", "不负责")):
+                add_note(s[:140] + ("…" if len(s) > 140 else ""))
+                err_hits += 1
+                if err_hits >= 4:
+                    break
+
+    guidance: dict[str, Any] = {}
+    if usage_summary:
+        guidance["usage_summary"] = usage_summary
+    if soft_block_notes:
+        guidance["soft_block_notes"] = soft_block_notes
+    return guidance
+
+
 def compute_semantic_diff(
     base_idx: dict[tuple[str, str], dict[str, Any]],
     target_idx: dict[tuple[str, str], dict[str, Any]],
@@ -287,16 +420,18 @@ def compute_semantic_diff(
     added, removed, newly_deprecated, modified, existing_deprecated = [], [], [], [], []
     for k in sorted(set(target_idx) - set(base_idx)):
         op = target_idx[k]["operation"]
-        added.append(
-            {
-                "method": k[0],
-                "path": k[1],
-                "summary": op.get("summary", ""),
-                "folder": primary_business_tag(op),
-                "tags": list(op.get("tags") or []),
-                **_op_collab_meta(op),
-            }
-        )
+        item: dict[str, Any] = {
+            "method": k[0],
+            "path": k[1],
+            "summary": op.get("summary", ""),
+            "folder": primary_business_tag(op),
+            "tags": list(op.get("tags") or []),
+            **_op_collab_meta(op),
+        }
+        guidance = extract_consumer_guidance(op)
+        if guidance:
+            item["consumer_guidance"] = guidance
+        added.append(item)
     for k in sorted(set(base_idx) - set(target_idx)):
         op = base_idx[k]["operation"]
         removed.append(
@@ -331,6 +466,16 @@ def compute_semantic_diff(
                 "changes": field_changes,
                 "field_diffs": field_diffs,
             }
+            has_usage_or_soft_change = any(
+                (d.get("scope") == "meta" and d.get("field") == "description")
+                or ("enum" in (d.get("changes") or {}))
+                or (str(d.get("field") or "").split(".")[-1].rstrip("[]") in SOFT_BLOCK_FIELDS)
+                for d in field_diffs
+            )
+            if has_usage_or_soft_change:
+                guidance = extract_consumer_guidance(new_op)
+                if guidance:
+                    item["consumer_guidance"] = guidance
             if not old_op.get("deprecated", False) and new_op.get("deprecated", False):
                 newly_deprecated.append(item)
             else:
@@ -362,7 +507,30 @@ def _format_collab_suffix(item: dict[str, Any]) -> str:
     return f" · {' | '.join(parts)}" if parts else ""
 
 
-def render_semantic_diff_markdown(diff_data: dict[str, Any], title_prefix: str = "跨版本语义变更报告") -> str:
+def _render_guidance_lines(guidance: dict[str, Any], *, updated: bool = False) -> list[str]:
+    out: list[str] = []
+    usage = str(guidance.get("usage_summary") or "").strip()
+    notes = guidance.get("soft_block_notes") or []
+    if usage:
+        label = "最新使用场景与调用时机（供联调对照）" if updated else "使用场景与调用时机"
+        out.append(f"  - **{label}**：")
+        for ln in usage.splitlines():
+            out.append(f"    > {ln}" if ln.strip() else "    >")
+    if notes:
+        label = "最新软阻断/关键枚举摘要" if updated else "软阻断/关键枚举要点"
+        out.append(f"  - **{label}**：")
+        for note in notes:
+            out.append(f"    - {note}")
+    return out
+
+
+def render_semantic_diff_markdown(
+    diff_data: dict[str, Any],
+    title_prefix: str = "跨版本语义变更报告",
+    *,
+    include_consumer_guidance: bool = True,
+    include_doc_sync_reminder: bool = False,
+) -> str:
     """将 compute_semantic_diff 的输出渲染为易读且适合 Agent/MR 消费的 Markdown。"""
     added = diff_data["added"]
     modified = diff_data["modified"]
@@ -381,6 +549,8 @@ def render_semantic_diff_markdown(diff_data: dict[str, Any], title_prefix: str =
     ]
     for item in added:
         lines.append(f"- `{item['method']} {item['path']}` — {item['summary']}（目录：`{item['folder']}`{_format_collab_suffix(item)}）")
+        if include_consumer_guidance and isinstance(item.get("consumer_guidance"), dict):
+            lines.extend(_render_guidance_lines(item["consumer_guidance"], updated=False))
     if not added:
         lines.append("- （无）")
 
@@ -392,6 +562,8 @@ def render_semantic_diff_markdown(diff_data: dict[str, Any], title_prefix: str =
         lines.append(f"- `{item['method']} {item['path']}` — {item['summary']}{collab_wrap}{badge}")
         for ch in item["changes"]:
             lines.append(f"  - {ch}")
+        if include_consumer_guidance and isinstance(item.get("consumer_guidance"), dict):
+            lines.extend(_render_guidance_lines(item["consumer_guidance"], updated=True))
     if not modified:
         lines.append("- （无）")
 
@@ -417,6 +589,14 @@ def render_semantic_diff_markdown(diff_data: dict[str, Any], title_prefix: str =
             collab = _format_collab_suffix(item)
             collab_wrap = f"（{collab.lstrip(' · ')}）" if collab else ""
             lines.append(f"- `{item['method']} {item['path']}` — {item['summary']}{collab_wrap}")
+
+    if include_doc_sync_reminder and (added or modified or newly_deprecated):
+        lines += [
+            "",
+            "## 联调消费与关联文档同步提醒",
+            "- 前端与联调 Agent 请直接以本报告及同目录 `changed-ops.openapi.json` 作为唯一变更事实源（已摘录使用场景、调用时机与软阻断要点），无需依赖独立手工维护的接口变更通知文档。",
+            "- 若本次契约变更推翻了早期口径（例如范围从「本期不做」变为「已支持」、字段语义调整、或 `block_code`/状态枚举重构），请同步检查源码仓内历史需求基线、设计计划及旧版联调说明，及时修正或追加修正记录，避免多份文档口径冲突。",
+        ]
 
     return "\n".join(lines) + "\n"
 
@@ -504,7 +684,12 @@ def export_agent_sync_bundle(
         heading: str,
     ) -> dict[str, Any]:
         diff_data = compute_semantic_diff(left_idx, right_idx, left_ref, right_ref, left_cnt, right_cnt)
-        md_text = render_semantic_diff_markdown(diff_data, title_prefix=heading)
+        md_text = render_semantic_diff_markdown(
+            diff_data,
+            title_prefix=heading,
+            include_consumer_guidance=True,
+            include_doc_sync_reminder=True,
+        )
         md_path = out_dir / md_name
         md_path.write_text(md_text, encoding="utf-8")
 

@@ -114,8 +114,8 @@
   - 全分支：CI 先过 `validate-project --strict-exceptions`，再运行 `export-full` 与 `export-docs`（自包含单页 `index.html`，内嵌 OpenAPI JSON 且内置 Scalar + 零外网依赖 DOM 回退查看器，可随 `export-docs-portal` 汇总页通过 GitLab Artifacts/Pages 仅向有仓权限的登录成员开放）。
   - 主干 `main` / 发版 Tag：CI 通过 `sync-apifox`（调用 Apifox Open API，Token 放 CI 变量 `APIFOX_ACCESS_TOKEN`）自动同步全量包到 Apifox 根目录，开发分支禁止覆盖共用 Apifox 主目录。
 - **通道二 · 给前端 AI Agent 边开发边联调**：
-  - 每次分支推送，CI 运行 `export-agent-sync --project-dir <项目> [--base main]` 自动产出 `diff-vs-base.md`（字段级旧→新精确对照）、`diff.json`、`changed-ops.openapi.json`（仅变动接口的几十 KB 切片）与 `sync-meta.json`；
-  - **混合双基线闭环**：前端工程可用 `.contract-sync.json` 记录上次对账 `last_commit`，后端再次推提交时调用 `export-agent-sync --since <last_commit>` 实时只提取本轮净增量，无需每次重读几 MB 全量 JSON。
+  - 每次分支推送，CI 运行 `export-agent-sync --project-dir <项目> [--base main]` 自动产出 `diff-vs-base.md`（字段级旧→新精确对照，并自动为新增及描述/软阻断/枚举发生变更的接口摘录「使用场景与调用时机」与软阻断摘要，文末附关联历史文档同步提醒）、`diff.json`、`changed-ops.openapi.json`（仅变动接口的几十 KB 切片）与 `sync-meta.json`；
+  - **混合双基线与单一真相源闭环**：前端工程可用 `.contract-sync.json` 记录上次对账 `last_commit`，后端再次推提交时调用 `export-agent-sync --since <last_commit>` 实时只提取本轮净增量，无需每次重读几 MB 全量 JSON，也逐步替代源码仓内单独手写的长篇接口变更通知。
 - **通道三 · 第三方开放子集**：
   - 在 `partners/<partner_id>.json` 声明 `allowed_operations`（显式 `METHOD /path` 白名单，默认拒绝）、`servers`、`tag_mapping`、`strip_version_tags` 与 `strip_internal_notes`（在契约描述中用 `<!-- internal:start/end -->` 或 `### 内部备注` / `## 内部说明` 隔离内部信息）；
   - 开发分支由 `validate-project`（规则码 `PARTNER-001`）核验白名单路径有效性但不外发，合入 `main` 或打 Tag 时运行 `export-partner --all` 统一脱敏产出独立 `<partner>-api.openapi.json` + `INTEGRATION.md`。
