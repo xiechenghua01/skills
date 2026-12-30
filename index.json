@@ -1969,93 +1969,291 @@
       "icon": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@9f4f3550a13fbaef66f65864d75b4a2a439fa4b5/assets/dsh-web-browser.png"
     },
     {
-      "name": "grounded-plan-review",
+      "name": "grounded-mode",
       "title": {
-        "en": "Grounded Plan Review",
-        "zh": "方案实证评审"
+        "en": "Grounded Mode",
+        "zh": "实证工程模式"
       },
       "description": {
-        "en": "Strictly read-only, evidence-driven review of technical plans, implementation plans, and RFCs before writing code. Use when the user asks to review a plan, audit an RFC, verify assumptions before coding, or check a proposed design against the codebase. Grounds every judgment in actual execution paths, existing test assertions, Git/PR history, and repo docs last; outputs directly in chat without writing files, and drops unsupported generic advice with a count. Defaults to machine-friendly agent output for multi-agent orchestration or bot rooms; switches to human-first decision-ready output with downstream Agent handoff anchors using --human, -h, 人看, 给我看, or 人类版. Excludes implementing edits, running tests or builds, and committing changes.",
-        "zh": "纯静态只读、代码实证驱动的技术方案、实施 Plan 与 RFC 评审技能：用户说「评审这个方案」「review 一下这个 plan」「帮我审一下 RFC」「写代码前核实一下方案」或提供待评审的技术方案/实施计划时使用。通读真实代码链路、既有测试断言与 Git/PR 历史，暴露事实冲突、遗漏影响面、连锁副作用及疑似推翻前期决策的问题，不落盘且淘汰无一手锚点的泛泛建议；默认输出面向多 Agent 编排与讨论室的 agent 结构化格式，命中「--human」「-h」「人看」「给我看」「人类版」时切换为支持极速拍板且附下游 Agent 接力锚点的 human 格式。不用于直接实施修改、运行测试构建或代码提交。"
+        "en": "Session-level empirical engineering router (explicit invocation only). Once invoked, routes natural-language requests to atomic investigation/verification skills (why, blast-radius, test-audit, interrogate), review pipelines (plan-review, code-review), and existing execution skills (write-openapi-json, git-commit) while isolating read-only vs. write boundaries and enforcing evidence-first discipline.",
+        "zh": "会话级实证工程路由总控（仅显式调用）：启用后将自然语言工程请求按意图路由到 4 个原子侦察/核验技能（why、blast-radius、test-audit、interrogate）、2 条评审流水线（plan-review、code-review）及 2 个仓库既有执行写入技能（write-openapi-json、git-commit），并按读写类别隔离边界、强制透传证据优先纪律。"
       },
       "author": "xiechenghua01",
-      "homepage": "https://github.com/xiechenghua01/skills/tree/main/grounded-plan-review",
+      "homepage": "https://github.com/xiechenghua01/skills/tree/main/grounded-mode",
       "repository": "https://github.com/xiechenghua01/skills",
       "versions": [
         {
-          "version": "0.1.2",
-          "publishTimestamp": 1798630338,
-          "source": {
-            "type": "git",
-            "url": "https://github.com/xiechenghua01/skills",
-            "commit": "379f00f30f51898f91bf8d52add1e42bf71fc36e",
-            "path": "grounded-plan-review"
-          },
-          "files": [
-            {
-              "path": "SKILL.md",
-              "url": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@379f00f30f51898f91bf8d52add1e42bf71fc36e/grounded-plan-review/SKILL.md",
-              "sha256": "819c7903b73b70f71d11553def386eda2f9d56e32259b53cdf01dbe060f9cae6",
-              "size": 17662
-            },
-            {
-              "path": "agents/openai.yaml",
-              "url": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@379f00f30f51898f91bf8d52add1e42bf71fc36e/grounded-plan-review/agents/openai.yaml",
-              "sha256": "efe1b4e8dcb541a896eab15d2b312ad1d37c959d679b75784e66719cc80d8bcb",
-              "size": 365
-            }
-          ]
-        },
-        {
-          "version": "0.1.1",
-          "publishTimestamp": 1798624796,
-          "source": {
-            "type": "git",
-            "url": "https://github.com/xiechenghua01/skills",
-            "commit": "0d63d51b91fc28407762c4d0848cd4875fde0ccc",
-            "path": "grounded-plan-review"
-          },
-          "files": [
-            {
-              "path": "SKILL.md",
-              "url": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@0d63d51b91fc28407762c4d0848cd4875fde0ccc/grounded-plan-review/SKILL.md",
-              "sha256": "d664bd0a30d404cadbaecdfb4d3f4ff5ba051f5af8e3ed7852f0832aa5d15614",
-              "size": 14762
-            },
-            {
-              "path": "agents/openai.yaml",
-              "url": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@0d63d51b91fc28407762c4d0848cd4875fde0ccc/grounded-plan-review/agents/openai.yaml",
-              "sha256": "0b16cb73205b3a93b3bc7c662e1c7d045dd4979c0012a0755e545e9622937112",
-              "size": 325
-            }
-          ]
-        },
-        {
           "version": "0.1.0",
-          "publishTimestamp": 1798621743,
+          "publishTimestamp": 1798634852,
           "source": {
             "type": "git",
             "url": "https://github.com/xiechenghua01/skills",
-            "commit": "4ad59cf68211c5eef1557e2988a19ad0993e0918",
-            "path": "grounded-plan-review"
+            "commit": "e89cf54a041c18127251c96bc709619fb769fd5c",
+            "path": "grounded-mode"
           },
           "files": [
             {
               "path": "SKILL.md",
-              "url": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@4ad59cf68211c5eef1557e2988a19ad0993e0918/grounded-plan-review/SKILL.md",
-              "sha256": "5ffed9fb79dc0486f7201c1b24d19ad3a6f19223ad4e65e38b82bbc138312da4",
-              "size": 10980
+              "url": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@e89cf54a041c18127251c96bc709619fb769fd5c/grounded-mode/SKILL.md",
+              "sha256": "a2de91b981d0725ccaf977b7dbb3398a5e459702c4e4bccfe232445c33f324cd",
+              "size": 5056
             },
             {
               "path": "agents/openai.yaml",
-              "url": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@4ad59cf68211c5eef1557e2988a19ad0993e0918/grounded-plan-review/agents/openai.yaml",
-              "sha256": "358184d76705debc8a881bd9e089040098bce70ce51df28698257669c05cf5b2",
-              "size": 304
+              "url": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@e89cf54a041c18127251c96bc709619fb769fd5c/grounded-mode/agents/openai.yaml",
+              "sha256": "9d542781492ede1517cc453f68eabf5bc18f57253f4b8c7291e290d6dd91bd0e",
+              "size": 311
             }
           ]
         }
       ],
-      "icon": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@379f00f30f51898f91bf8d52add1e42bf71fc36e/assets/grounded-plan-review.png"
+      "icon": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@e89cf54a041c18127251c96bc709619fb769fd5c/assets/grounded-mode.png"
+    },
+    {
+      "name": "why",
+      "title": {
+        "en": "Why",
+        "zh": "历史决策考古"
+      },
+      "description": {
+        "en": "Read-only historical decision archaeology (explicit invocation only). Traces why code, guards, constants, or architectural invariants exist using strict source priority (Code+Tests > Git > optional PR > Docs) and labels every claim as proven, inferred, or missing.",
+        "zh": "纯静态只读的历史决策考古技能（仅显式调用）：查明某段代码、防御分支、常量或架构约束当初为何如此设计，严格遵循「代码与既有测试 > Git 历史 > 可选 PR > 仓库文档」优先级，并将每条结论强制标注为 [实证]、[推断] 或 [缺失]。"
+      },
+      "author": "xiechenghua01",
+      "homepage": "https://github.com/xiechenghua01/skills/tree/main/why",
+      "repository": "https://github.com/xiechenghua01/skills",
+      "versions": [
+        {
+          "version": "0.1.0",
+          "publishTimestamp": 1798634852,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/xiechenghua01/skills",
+            "commit": "e89cf54a041c18127251c96bc709619fb769fd5c",
+            "path": "why"
+          },
+          "files": [
+            {
+              "path": "SKILL.md",
+              "url": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@e89cf54a041c18127251c96bc709619fb769fd5c/why/SKILL.md",
+              "sha256": "07dbcd58b4c2a9f11ae97c3a34f06da6611fe0756ffeb262957f8dc86c5788c6",
+              "size": 2384
+            },
+            {
+              "path": "agents/openai.yaml",
+              "url": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@e89cf54a041c18127251c96bc709619fb769fd5c/why/agents/openai.yaml",
+              "sha256": "afc1605ea2a3e6991ef28345e01e044d9a24186e2134b847ea8ed77de44448f1",
+              "size": 295
+            }
+          ]
+        }
+      ],
+      "icon": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@e89cf54a041c18127251c96bc709619fb769fd5c/assets/why.png"
+    },
+    {
+      "name": "blast-radius",
+      "title": {
+        "en": "Blast Radius",
+        "zh": "破壁影响面"
+      },
+      "description": {
+        "en": "Hunts breakages grep misses across contracts, schemas, indexes, async consumers, and multi-hop callers (explicit invocation only). Converges on the 1-2 load-bearing facts safety depends on, verifies them in STATIC_ONLY or EMPIRICAL mode, and explicitly lists checked-and-cleared risks.",
+        "zh": "破壁影响面与核心安全事实证明技能（仅显式调用）：跳出直接 Diff 与一层 grep，追踪隐性契约/Schema/索引、多跳与异步消费者、时序状态机，收敛到决定安全性的 1～2 个核心事实并单列已排除风险；支持 STATIC_ONLY 与 EMPIRICAL 两种模式，报告不落盘。"
+      },
+      "author": "xiechenghua01",
+      "homepage": "https://github.com/xiechenghua01/skills/tree/main/blast-radius",
+      "repository": "https://github.com/xiechenghua01/skills",
+      "versions": [
+        {
+          "version": "0.1.0",
+          "publishTimestamp": 1798634852,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/xiechenghua01/skills",
+            "commit": "e89cf54a041c18127251c96bc709619fb769fd5c",
+            "path": "blast-radius"
+          },
+          "files": [
+            {
+              "path": "SKILL.md",
+              "url": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@e89cf54a041c18127251c96bc709619fb769fd5c/blast-radius/SKILL.md",
+              "sha256": "b6387cd2157aaf2ceecfd944bb9545b98c48e54b5e2cf8642b58556bf999f503",
+              "size": 2982
+            },
+            {
+              "path": "agents/openai.yaml",
+              "url": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@e89cf54a041c18127251c96bc709619fb769fd5c/blast-radius/agents/openai.yaml",
+              "sha256": "44dec2e4d804f1a686845828da8a5720eab0f0f98aa173296085a0436dab2562",
+              "size": 293
+            }
+          ]
+        }
+      ],
+      "icon": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@e89cf54a041c18127251c96bc709619fb769fd5c/assets/blast-radius.png"
+    },
+    {
+      "name": "test-audit",
+      "title": {
+        "en": "Test Audit",
+        "zh": "测试真实性审计"
+      },
+      "description": {
+        "en": "Audits tests for reward hacking, fake assertions, weakened assertions, and implementation coupling using two hypothetical edits: break behavior vs. refactor internals (explicit invocation only, review-only). Never edits tracked files or writes report files.",
+        "zh": "测试真实性审计技能（仅显式调用，只评不改）：通过「破坏真实行为看是否仍通过」与「重构内部实现看是否反而报错」两次假设编辑，拦截测试作弊、空壳断言、过度 Mock、删弱既有断言与内部细节耦合；报告不落盘。"
+      },
+      "author": "xiechenghua01",
+      "homepage": "https://github.com/xiechenghua01/skills/tree/main/test-audit",
+      "repository": "https://github.com/xiechenghua01/skills",
+      "versions": [
+        {
+          "version": "0.1.0",
+          "publishTimestamp": 1798634852,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/xiechenghua01/skills",
+            "commit": "e89cf54a041c18127251c96bc709619fb769fd5c",
+            "path": "test-audit"
+          },
+          "files": [
+            {
+              "path": "SKILL.md",
+              "url": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@e89cf54a041c18127251c96bc709619fb769fd5c/test-audit/SKILL.md",
+              "sha256": "030fb3bda1b6630d249b301da65ad62334185a549c2d7375c1b5221bf631c5b4",
+              "size": 2873
+            },
+            {
+              "path": "agents/openai.yaml",
+              "url": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@e89cf54a041c18127251c96bc709619fb769fd5c/test-audit/agents/openai.yaml",
+              "sha256": "c5204f2ea7368b90e42e47275556afdbe5025dd0d40a3b3473dbffa55f40899d",
+              "size": 288
+            }
+          ]
+        }
+      ],
+      "icon": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@e89cf54a041c18127251c96bc709619fb769fd5c/assets/test-audit.png"
+    },
+    {
+      "name": "interrogate",
+      "title": {
+        "en": "Interrogate",
+        "zh": "隔离证伪拆台"
+      },
+      "description": {
+        "en": "Adversarial falsification of code changes in an isolated git worktree, falling back to inline commands or /tmp scripts with mandatory cleanup (explicit invocation only). Findings survive only when reproduced across reruns; explicitly marks INCONCLUSIVE items and leaves the main worktree untouched.",
+        "zh": "隔离沙盒对抗证伪与复跑验尸技能（仅显式调用）：优先在独立 git worktree（受限降级行内命令或 /tmp 脚本并强制清理）运行 PoC 击穿边界 Bug 与契约冲突；只有实际复跑证实的 finding 才存活，显式标注 INCONCLUSIVE 且不污染主工作区。"
+      },
+      "author": "xiechenghua01",
+      "homepage": "https://github.com/xiechenghua01/skills/tree/main/interrogate",
+      "repository": "https://github.com/xiechenghua01/skills",
+      "versions": [
+        {
+          "version": "0.1.0",
+          "publishTimestamp": 1798634852,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/xiechenghua01/skills",
+            "commit": "e89cf54a041c18127251c96bc709619fb769fd5c",
+            "path": "interrogate"
+          },
+          "files": [
+            {
+              "path": "SKILL.md",
+              "url": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@e89cf54a041c18127251c96bc709619fb769fd5c/interrogate/SKILL.md",
+              "sha256": "7b4f8af58d74f60c8a1f6af439be3c5f7b418b0f649c45ea40951b61887794fe",
+              "size": 2844
+            },
+            {
+              "path": "agents/openai.yaml",
+              "url": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@e89cf54a041c18127251c96bc709619fb769fd5c/interrogate/agents/openai.yaml",
+              "sha256": "58acee23f7deb85a9faf1611587d5ce2545564a04c3a6f4b753a22456a805c3e",
+              "size": 286
+            }
+          ]
+        }
+      ],
+      "icon": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@e89cf54a041c18127251c96bc709619fb769fd5c/assets/interrogate.png"
+    },
+    {
+      "name": "plan-review",
+      "title": {
+        "en": "Plan Review",
+        "zh": "方案实证评审"
+      },
+      "description": {
+        "en": "Strictly static, read-only, evidence-driven plan and RFC review pipeline (explicit invocation only). Orchestrates why and blast-radius in static mode with inline fallback, never writes files, and drops unsupported generic advice with a count. Defaults to agent output; switches to human decision-ready 1A 2B cards with downstream Agent anchors via --human, -h, 人看, 给我看, or 人类版.",
+        "zh": "纯静态只读、代码实证驱动的方案与 RFC 评审流水线（仅显式调用）：编排 why 与 blast-radius（STATIC_ONLY）并支持内联兜底，不落盘、淘汰无锚点泛泛建议；默认输出 agent 结构化格式，命中「--human」「-h」「人看」「给我看」「人类版」时切换为支持 1A 2B 拍板并附下游 Agent 接力锚点的 human 格式。"
+      },
+      "author": "xiechenghua01",
+      "homepage": "https://github.com/xiechenghua01/skills/tree/main/plan-review",
+      "repository": "https://github.com/xiechenghua01/skills",
+      "versions": [
+        {
+          "version": "0.1.0",
+          "publishTimestamp": 1798634852,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/xiechenghua01/skills",
+            "commit": "e89cf54a041c18127251c96bc709619fb769fd5c",
+            "path": "plan-review"
+          },
+          "files": [
+            {
+              "path": "SKILL.md",
+              "url": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@e89cf54a041c18127251c96bc709619fb769fd5c/plan-review/SKILL.md",
+              "sha256": "8cc79dcea28129bef2ac5052c7e6ce07a8cc0169d468a1144d01123b1d1dde65",
+              "size": 8148
+            },
+            {
+              "path": "agents/openai.yaml",
+              "url": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@e89cf54a041c18127251c96bc709619fb769fd5c/plan-review/agents/openai.yaml",
+              "sha256": "48148b4d4169925a8db06de5f612696d8939b3dccd9b5743eea466a0b67427c6",
+              "size": 347
+            }
+          ]
+        }
+      ],
+      "icon": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@e89cf54a041c18127251c96bc709619fb769fd5c/assets/plan-review.png"
+    },
+    {
+      "name": "code-review",
+      "title": {
+        "en": "Code Review",
+        "zh": "代码实证评审"
+      },
+      "description": {
+        "en": "Empirical, strictly review-only code review pipeline (explicit invocation only). Supports PLAN_BACKED verification and STANDALONE_DIFF review, orchestrating blast-radius, test-audit, interrogate (worktree-first with fallback and cleanup), and AI Slop audit. Defaults to agent output for fix loops; switches to human-first output via --human, -h, 人看, 给我看, or 人类版.",
+        "zh": "只评不改的实证代码评审流水线（仅显式调用）：支持有方案核销（PLAN_BACKED）与独立审 Diff（STANDALONE_DIFF）双轨，编排 blast-radius、test-audit、interrogate 及 AI Slop 审计并严格清理隔离沙盒；默认输出面向修复循环的 agent 格式，命中「--human」「-h」「人看」「给我看」「人类版」时切换为 human 格式。"
+      },
+      "author": "xiechenghua01",
+      "homepage": "https://github.com/xiechenghua01/skills/tree/main/code-review",
+      "repository": "https://github.com/xiechenghua01/skills",
+      "versions": [
+        {
+          "version": "0.1.0",
+          "publishTimestamp": 1798634852,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/xiechenghua01/skills",
+            "commit": "e89cf54a041c18127251c96bc709619fb769fd5c",
+            "path": "code-review"
+          },
+          "files": [
+            {
+              "path": "SKILL.md",
+              "url": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@e89cf54a041c18127251c96bc709619fb769fd5c/code-review/SKILL.md",
+              "sha256": "49e86866ad1df5e81904761fa734f1500d6e52a5a73b7d786620cc5a49d4eec0",
+              "size": 9833
+            },
+            {
+              "path": "agents/openai.yaml",
+              "url": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@e89cf54a041c18127251c96bc709619fb769fd5c/code-review/agents/openai.yaml",
+              "sha256": "391612c3a2c8fac55284afa478c72b65ad3e349c39cbb5f7a1d43a451c1fe80c",
+              "size": 328
+            }
+          ]
+        }
+      ],
+      "icon": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@e89cf54a041c18127251c96bc709619fb769fd5c/assets/code-review.png"
     }
   ]
 }
