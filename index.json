@@ -1967,6 +1967,47 @@
         }
       ],
       "icon": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@9f4f3550a13fbaef66f65864d75b4a2a439fa4b5/assets/dsh-web-browser.png"
+    },
+    {
+      "name": "grounded-plan-review",
+      "title": {
+        "en": "Grounded Plan Review",
+        "zh": "方案实证评审"
+      },
+      "description": {
+        "en": "Strictly read-only, evidence-driven review of technical plans, implementation plans, and RFCs before writing code. Use when the user asks to review a plan, audit an RFC, verify assumptions before coding, or check a proposed design against the codebase. Grounds every finding in real execution paths, existing test assertions, Git/PR history, and repo docs last; outputs directly in chat without writing files, and drops unsupported generic advice with a count. Excludes implementing edits, running tests or builds, and committing changes.",
+        "zh": "纯静态只读、代码实证驱动的技术方案、实施 Plan 与 RFC 评审技能：用户说「评审这个方案」「review 一下这个 plan」「帮我审一下 RFC」「写代码前核实一下方案」或提供待评审的技术方案/实施计划时使用。通读真实代码链路、既有测试断言与 Git/PR 历史，暴露事实冲突、遗漏影响面及疑似推翻前期决策的问题，直接对话输出、不落盘、淘汰无一手锚点的泛泛建议。不用于直接实施修改、运行测试构建或代码提交。"
+      },
+      "author": "xiechenghua01",
+      "homepage": "https://github.com/xiechenghua01/skills/tree/main/grounded-plan-review",
+      "repository": "https://github.com/xiechenghua01/skills",
+      "versions": [
+        {
+          "version": "0.1.0",
+          "publishTimestamp": 1798621743,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/xiechenghua01/skills",
+            "commit": "4ad59cf68211c5eef1557e2988a19ad0993e0918",
+            "path": "grounded-plan-review"
+          },
+          "files": [
+            {
+              "path": "SKILL.md",
+              "url": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@4ad59cf68211c5eef1557e2988a19ad0993e0918/grounded-plan-review/SKILL.md",
+              "sha256": "5ffed9fb79dc0486f7201c1b24d19ad3a6f19223ad4e65e38b82bbc138312da4",
+              "size": 10980
+            },
+            {
+              "path": "agents/openai.yaml",
+              "url": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@4ad59cf68211c5eef1557e2988a19ad0993e0918/grounded-plan-review/agents/openai.yaml",
+              "sha256": "358184d76705debc8a881bd9e089040098bce70ce51df28698257669c05cf5b2",
+              "size": 304
+            }
+          ]
+        }
+      ],
+      "icon": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@4ad59cf68211c5eef1557e2988a19ad0993e0918/assets/grounded-plan-review.png"
     }
   ]
 }
