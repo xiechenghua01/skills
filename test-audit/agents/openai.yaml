@@ -1,0 +1,7 @@
+interface:
+  display_name: "测试真实性审计"
+  short_description: "以两次假设编辑拦截假测试、删弱断言与实现耦合"
+  default_prompt: "请使用 $test-audit 只评不改地审计以下测试的真实性与耦合度："
+
+policy:
+  allow_implicit_invocation: false

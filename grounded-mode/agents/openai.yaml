@@ -1,0 +1,7 @@
+interface:
+  display_name: "实证工程模式"
+  short_description: "会话级实证工程路由总控，隔离只读评审与写入技能边界"
+  default_prompt: "请启用 $grounded-mode，按实证工程路由与证据优先纪律处理本会话后续请求。"
+
+policy:
+  allow_implicit_invocation: false

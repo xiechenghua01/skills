@@ -1,0 +1,7 @@
+interface:
+  display_name: "破壁影响面"
+  short_description: "追踪 grep 漏网契约与多跳调用，收敛核心安全事实"
+  default_prompt: "请使用 $blast-radius 分析以下改动或字段的破壁影响面与核心安全事实："
+
+policy:
+  allow_implicit_invocation: false

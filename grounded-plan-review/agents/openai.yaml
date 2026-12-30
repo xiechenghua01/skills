@@ -1,4 +1,0 @@
-interface:
-  display_name: "方案实证评审"
-  short_description: "纯静态只读评审方案与 RFC，支持 agent 编排版与可拍板接力的 human 版"
-  default_prompt: "请使用 $grounded-plan-review 纯静态只读评审以下方案或 RFC，默认输出 agent 结构化格式（加 --human 切换可极速拍板并附接力锚点的 human 版）："

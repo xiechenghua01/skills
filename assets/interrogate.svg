@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48" role="img" aria-label="隔离证伪拆台：沙盒角标内的对抗交叉证伪">
+  <rect width="48" height="48" rx="11" ry="11" fill="#BE185D"/>
+  <path d="M11.5 11.5 H19" fill="none" stroke="#FFFFFF" stroke-width="2.8"/>
+  <path d="M11.5 11.5 V19" fill="none" stroke="#FFFFFF" stroke-width="2.8"/>
+  <path d="M36.5 11.5 H29" fill="none" stroke="#FFFFFF" stroke-width="2.8"/>
+  <path d="M36.5 11.5 V19" fill="none" stroke="#FFFFFF" stroke-width="2.8"/>
+  <path d="M11.5 36.5 H19" fill="none" stroke="#FFFFFF" stroke-width="2.8"/>
+  <path d="M11.5 36.5 V29" fill="none" stroke="#FFFFFF" stroke-width="2.8"/>
+  <path d="M36.5 36.5 H29" fill="none" stroke="#FFFFFF" stroke-width="2.8"/>
+  <path d="M36.5 36.5 V29" fill="none" stroke="#FFFFFF" stroke-width="2.8"/>
+  <path d="M18.5 18.5 L29.5 29.5" fill="none" stroke="#FFFFFF" stroke-width="3.2"/>
+  <path d="M29.5 18.5 L18.5 29.5" fill="none" stroke="#FFFFFF" stroke-width="3.2"/>
+</svg>

@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48" role="img" aria-label="历史决策考古：沿时间线与分支追溯代码由来">
+  <rect width="48" height="48" rx="11" ry="11" fill="#B45309"/>
+  <path d="M16 12 V36" fill="none" stroke="#FFFFFF" stroke-width="2.8"/>
+  <path d="M16 24 L27 15" fill="none" stroke="#FFFFFF" stroke-width="2.6"/>
+  <circle cx="16" cy="13" r="3.1" fill="#FFFFFF" stroke="none"/>
+  <circle cx="16" cy="24" r="3.1" fill="#B45309" stroke="#FFFFFF" stroke-width="2.6"/>
+  <circle cx="16" cy="35" r="3.1" fill="#FFFFFF" stroke="none"/>
+  <circle cx="29" cy="14" r="3.2" fill="#FFFFFF" stroke="none"/>
+  <path d="M25.5 26 H36" fill="none" stroke="#FFFFFF" stroke-width="2.6"/>
+  <path d="M25.5 32.5 H32.5" fill="none" stroke="#FFFFFF" stroke-width="2.6"/>
+</svg>

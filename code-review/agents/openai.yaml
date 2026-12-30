@@ -1,0 +1,7 @@
+interface:
+  display_name: "代码实证评审"
+  short_description: "只评不改的实证代码评审，双轨核销方案与独立审 Diff"
+  default_prompt: "请使用 $code-review 只评不改地实证评审当前变更（默认 agent 格式，加 --human 切换可读版）："
+
+policy:
+  allow_implicit_invocation: false

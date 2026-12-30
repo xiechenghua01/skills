@@ -1,0 +1,7 @@
+interface:
+  display_name: "方案实证评审"
+  short_description: "纯静态只读评审方案与 RFC，默认 agent 输出、支持 --human 拍板版"
+  default_prompt: "请使用 $plan-review 纯静态只读评审以下方案或 RFC（默认 agent 格式，加 --human 切换拍板接力版）："
+
+policy:
+  allow_implicit_invocation: false

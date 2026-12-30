@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48" role="img" aria-label="实证工程模式：中心路由节点连接四向原子能力">
+  <rect width="48" height="48" rx="11" ry="11" fill="#1E293B"/>
+  <circle cx="24" cy="24" r="10.5" fill="none" stroke="#FFFFFF" stroke-width="2.4"/>
+  <path d="M24 13.5 V20.2" fill="none" stroke="#FFFFFF" stroke-width="2.2"/>
+  <path d="M24 27.8 V34.5" fill="none" stroke="#FFFFFF" stroke-width="2.2"/>
+  <path d="M13.5 24 H20.2" fill="none" stroke="#FFFFFF" stroke-width="2.2"/>
+  <path d="M27.8 24 H34.5" fill="none" stroke="#FFFFFF" stroke-width="2.2"/>
+  <circle cx="24" cy="24" r="3.4" fill="#FFFFFF" stroke="none"/>
+  <circle cx="24" cy="10.5" r="2.3" fill="#FFFFFF" stroke="none"/>
+  <circle cx="24" cy="37.5" r="2.3" fill="#FFFFFF" stroke="none"/>
+  <circle cx="10.5" cy="24" r="2.3" fill="#FFFFFF" stroke="none"/>
+  <circle cx="37.5" cy="24" r="2.3" fill="#FFFFFF" stroke="none"/>
+</svg>

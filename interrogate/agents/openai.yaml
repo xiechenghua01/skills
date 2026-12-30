@@ -1,0 +1,7 @@
+interface:
+  display_name: "隔离证伪拆台"
+  short_description: "隔离 worktree 运行 PoC 与复跑验尸，不污染主工作区"
+  default_prompt: "请使用 $interrogate 在隔离沙盒中对抗证伪以下实现并清理现场："
+
+policy:
+  allow_implicit_invocation: false

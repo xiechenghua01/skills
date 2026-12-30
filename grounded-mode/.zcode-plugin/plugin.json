@@ -1,0 +1,6 @@
+{
+  "name": "grounded-mode",
+  "version": "0.1.0",
+  "description": "会话级实证工程路由总控（仅显式调用）：按意图路由 why、blast-radius、test-audit、interrogate、plan-review、code-review 与既有 write-openapi-json、git-commit，隔离读写边界。",
+  "skills": "."
+}

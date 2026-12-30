@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48" role="img" aria-label="测试真实性审计：校验清单与双重断言核验">
+  <rect width="48" height="48" rx="11" ry="11" fill="#059669"/>
+  <rect x="11" y="9" width="26" height="30" rx="3" fill="none" stroke="#FFFFFF" stroke-width="2.6"/>
+  <path d="M16 19.2 L18.6 21.8" fill="none" stroke="#FFFFFF" stroke-width="2.6"/>
+  <path d="M18.6 21.8 L23.2 16.5" fill="none" stroke="#FFFFFF" stroke-width="2.6"/>
+  <path d="M26.5 19.2 H32" fill="none" stroke="#FFFFFF" stroke-width="2.5"/>
+  <path d="M16 29 L18.6 31.6" fill="none" stroke="#FFFFFF" stroke-width="2.6"/>
+  <path d="M18.6 31.6 L23.2 26.3" fill="none" stroke="#FFFFFF" stroke-width="2.6"/>
+  <path d="M26.5 29 H31" fill="none" stroke="#FFFFFF" stroke-width="2.5"/>
+</svg>

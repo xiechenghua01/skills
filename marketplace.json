@@ -86,16 +86,88 @@
       "icon": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@main/assets/dsh-web-browser.png"
     },
     {
-      "name": "grounded-plan-review",
-      "source": "./grounded-plan-review",
-      "version": "0.1.2",
-      "displayName": "Grounded Plan Review",
+      "name": "grounded-mode",
+      "source": "./grounded-mode",
+      "version": "0.1.0",
+      "displayName": "Grounded Mode",
       "displayName_i18n": {
-        "en": "Grounded Plan Review",
+        "en": "Grounded Mode",
+        "zh-CN": "实证工程模式"
+      },
+      "description": "会话级实证工程路由总控（仅显式调用）：按意图路由 why、blast-radius、test-audit、interrogate、plan-review、code-review 与既有 write-openapi-json、git-commit，隔离读写边界。",
+      "icon": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@main/assets/grounded-mode.png"
+    },
+    {
+      "name": "why",
+      "source": "./why",
+      "version": "0.1.0",
+      "displayName": "Why",
+      "displayName_i18n": {
+        "en": "Why",
+        "zh-CN": "历史决策考古"
+      },
+      "description": "纯静态只读的历史决策考古（仅显式调用）：按「代码与测试 > Git > 可选 PR > 文档」查明约束与防御分支由来，强制标注 [实证]、[推断] 或 [缺失]。",
+      "icon": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@main/assets/why.png"
+    },
+    {
+      "name": "blast-radius",
+      "source": "./blast-radius",
+      "version": "0.1.0",
+      "displayName": "Blast Radius",
+      "displayName_i18n": {
+        "en": "Blast Radius",
+        "zh-CN": "破壁影响面"
+      },
+      "description": "破壁影响面分析（仅显式调用）：追踪 grep 漏网的隐性契约、索引、异步消费者与多跳调用，收敛安全依赖的 1～2 个核心事实并单列已排除风险。",
+      "icon": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@main/assets/blast-radius.png"
+    },
+    {
+      "name": "test-audit",
+      "source": "./test-audit",
+      "version": "0.1.0",
+      "displayName": "Test Audit",
+      "displayName_i18n": {
+        "en": "Test Audit",
+        "zh-CN": "测试真实性审计"
+      },
+      "description": "测试真实性审计（仅显式调用，只评不改）：以「破坏真实行为」与「重构内部实现」两次假设编辑拦截假测试、删弱断言与实现耦合。",
+      "icon": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@main/assets/test-audit.png"
+    },
+    {
+      "name": "interrogate",
+      "source": "./interrogate",
+      "version": "0.1.0",
+      "displayName": "Interrogate",
+      "displayName_i18n": {
+        "en": "Interrogate",
+        "zh-CN": "隔离证伪拆台"
+      },
+      "description": "隔离沙盒对抗证伪与复跑验尸（仅显式调用）：优先独立 git worktree 运行 PoC（降级行内或 /tmp 脚本并强制清理），仅复跑证实项存活。",
+      "icon": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@main/assets/interrogate.png"
+    },
+    {
+      "name": "plan-review",
+      "source": "./plan-review",
+      "version": "0.1.0",
+      "displayName": "Plan Review",
+      "displayName_i18n": {
+        "en": "Plan Review",
         "zh-CN": "方案实证评审"
       },
-      "description": "纯静态只读、代码实证驱动的技术方案、实施 Plan 与 RFC 评审：暴露事实冲突、遗漏影响面、连锁副作用与疑似推翻前期决策的问题，不落盘且淘汰无锚点泛泛建议；默认输出 agent 结构化格式，支持 --human 等切换为可极速拍板且附下游 Agent 接力锚点的 human 格式。",
-      "icon": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@main/assets/grounded-plan-review.png"
+      "description": "纯静态只读的方案与 RFC 评审流水线（仅显式调用）：编排 why 与 blast-radius，默认 agent 格式，支持 --human 切换拍板接力版。",
+      "icon": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@main/assets/plan-review.png"
+    },
+    {
+      "name": "code-review",
+      "source": "./code-review",
+      "version": "0.1.0",
+      "displayName": "Code Review",
+      "displayName_i18n": {
+        "en": "Code Review",
+        "zh-CN": "代码实证评审"
+      },
+      "description": "只评不改的实证代码评审流水线（仅显式调用）：支持方案核销与独立审 Diff 双轨，编排 blast-radius、test-audit、interrogate 与 AI Slop 审计，默认 agent 格式。",
+      "icon": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@main/assets/code-review.png"
     }
   ]
 }

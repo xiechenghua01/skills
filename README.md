@@ -8,7 +8,7 @@
 
 1. 打开 ZCode **设置 → 插件管理 → 发现**，点击 **添加市场（+）**。
 2. 选择本仓库根目录。本机路径为 `/Users/xiechenghua/Codes/xch/skills`；在其他机器上使用实际克隆路径，不要选择某个技能子目录。
-3. 添加成功后，在该市场中分别安装需要的 `git-commit`、`write-openapi-json`、`write-knowledge-doc`、`ste`、`skill-development`、`multi-agent-development`、`dsh-web-browser` 或 `grounded-plan-review` 插件。仅添加市场不会自动安装技能。
+3. 添加成功后，在该市场中分别安装需要的 `git-commit`、`write-openapi-json`、`write-knowledge-doc`、`ste`、`skill-development`、`multi-agent-development`、`dsh-web-browser`、`grounded-mode`、`why`、`blast-radius`、`test-audit`、`interrogate`、`plan-review` 或 `code-review` 插件。仅添加市场不会自动安装技能。
 4. 安装并启用后，在技能设置或 `/` 菜单中确认技能可用。
 
 根目录的 `marketplace.json` 登记市场及插件来源，各技能目录中的 `.zcode-plugin/plugin.json` 声明插件信息。插件清单中的 `"skills": "."` 相对于插件根目录解析，直接加载已有的 `SKILL.md`，无需移动技能或附属资源。
@@ -47,7 +47,21 @@ python3 scripts/build-skill-market-index.py --latest # 每个技能只保留最�
 
 ## 用户调用
 
-当前暂无。后续只允许显式调用的技能将在此登记。
+以下 7 个实证工程技能均设置了 `disable-model-invocation: true`（`agents/openai.yaml` 中为 `policy.allow_implicit_invocation: false`），仅在显式调用时触发。推荐闭环：`plan-review`（纯静态方案评审）→ 人工拍板（`1A 2B`）→ 编码并按需用 `write-openapi-json` 同步接口契约 → `code-review`（核销方案 + 跑实证）→ `git-commit` 规范提交；也可以直接启用 `grounded-mode` 由它在当前会话内按意图统一路由。
+
+[**grounded-mode**](./grounded-mode/SKILL.md) — 会话级实证工程路由总控：将自然语言工程请求路由到 4 个原子侦察/核验技能（`why`、`blast-radius`、`test-audit`、`interrogate`）、2 条评审流水线（`plan-review`、`code-review`）以及仓库既有写入技能（`write-openapi-json`、`git-commit`），严格隔离只读评审与执行写入边界。
+
+[**why**](./why/SKILL.md) — 原子技能 · 历史决策考古（纯静态只读）：按「代码与测试 > Git 历史 > 可选 PR > 仓库文档」追溯约束与防御分支由来，强制标注 `[实证]`、`[推断]` 或 `[缺失]`。
+
+[**blast-radius**](./blast-radius/SKILL.md) — 原子技能 · 破壁影响面：跳出直接 Diff 与一层 grep，追踪隐性契约/索引、异步消费者与多跳调用，收敛安全依赖的 1～2 个核心事实并单列已排除风险；支持 `STATIC_ONLY` 与 `EMPIRICAL` 双模式。
+
+[**test-audit**](./test-audit/SKILL.md) — 原子技能 · 测试真实性审计（只评不改）：以「破坏真实行为」与「重构内部实现」两次假设编辑拦截假测试、删弱断言与内部细节耦合。
+
+[**interrogate**](./interrogate/SKILL.md) — 原子技能 · 隔离证伪拆台：优先在独立 `git worktree`（降级行内命令或 `/tmp` 脚本并强制清理）运行 PoC 与复跑验尸，仅复跑证实项存活且不污染主工作区。
+
+[**plan-review**](./plan-review/SKILL.md) — 流水线 · 纯静态方案评审：编排 `why` 与 `blast-radius`（`STATIC_ONLY`）并支持内联兜底，不落盘、淘汰无锚点泛泛建议；默认输出 `agent` 结构化格式，命中 `--human`、`-h`、`人看`、`给我看`、`人类版` 切换为支持 `1A 2B` 拍板并附下游 Agent 接力锚点的 `human` 格式。
+
+[**code-review**](./code-review/SKILL.md) — 流水线 · 实证代码评审（只评不改）：支持方案核销（`PLAN_BACKED`）与独立审 Diff（`STANDALONE_DIFF`）双轨，编排 `blast-radius`、`test-audit`、`interrogate` 与 AI Slop 审计；默认输出面向修复循环的 `agent` 格式，支持 `--human` 等切换 `human` 格式。
 
 ## 模型调用
 
@@ -72,8 +86,6 @@ python3 scripts/build-skill-market-index.py --latest # 每个技能只保留最�
 该技能不切换主会话模型、不修改全局模型或权限配置，也不创建实时后台状态 UI。阶段性「仍在运行」消息只是静态告知，不能替代 DSH 的持续运行提示。技能安装、全局规则修改与市场发布分别需要对应授权；未发布的新技能不会自动出现在 DSH 市场索引中。
 
 [**dsh-web-browser**](./dsh-web-browser/SKILL.md) — 让 ego lite 连上本机 DSH Web GUI：自动探测运行端口、离线签出认证 cookie，一条命令打开页面并取得 snapshot；不需要 token，重启后不必重新推理认证方式。
-
-[**grounded-plan-review**](./grounded-plan-review/SKILL.md) — 纯静态只读、代码实证驱动的技术方案、实施 Plan 与 RFC 评审：按「代码本体与既有测试 > Git 历史 > 可选 PR 回查 > 仓库文档」优先级通读全链路与历史决策，支持单 Agent 与 Subagent 自适应编排，不落盘并淘汰无一手锚点的泛泛建议且计数；默认输出面向编排/讨论室的 `agent` 结构化格式，支持 `--human`、`-h`、`人看`、`给我看`、`人类版` 切换为支持 `1A 2B` 拍板并附下游 Agent 接力锚点的 `human` 格式。
 
 ## 扩展约定
 

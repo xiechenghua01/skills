@@ -1,0 +1,7 @@
+interface:
+  display_name: "历史决策考古"
+  short_description: "纯静态只读追溯代码与防御分支由来，标注实证/推断/缺失"
+  default_prompt: "请使用 $why 纯静态只读追溯以下逻辑或约束的历史决策由来："
+
+policy:
+  allow_implicit_invocation: false
