@@ -1,6 +1,6 @@
 {
   "name": "grounded-plan-review",
-  "version": "0.1.1",
-  "description": "纯静态只读、代码实证驱动的技术方案、实施 Plan 与 RFC 评审：暴露事实冲突、遗漏影响面、连锁副作用与疑似推翻前期决策的问题，不落盘且淘汰无锚点泛泛建议；默认输出 agent 结构化格式，支持 --human 等切换 human 可读版。",
+  "version": "0.1.2",
+  "description": "纯静态只读、代码实证驱动的技术方案、实施 Plan 与 RFC 评审：暴露事实冲突、遗漏影响面、连锁副作用与疑似推翻前期决策的问题，不落盘且淘汰无锚点泛泛建议；默认输出 agent 结构化格式，支持 --human 等切换为可极速拍板且附下游 Agent 接力锚点的 human 格式。",
   "skills": "."
 }
