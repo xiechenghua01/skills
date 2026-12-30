@@ -88,13 +88,13 @@
     {
       "name": "grounded-plan-review",
       "source": "./grounded-plan-review",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "displayName": "Grounded Plan Review",
       "displayName_i18n": {
         "en": "Grounded Plan Review",
         "zh-CN": "方案实证评审"
       },
-      "description": "纯静态只读、代码实证驱动的技术方案、实施 Plan 与 RFC 评审：通读代码链路、既有测试与 Git/PR 历史，暴露事实冲突、遗漏影响面与疑似推翻前期决策的问题，不落盘并淘汰无锚点泛泛建议。",
+      "description": "纯静态只读、代码实证驱动的技术方案、实施 Plan 与 RFC 评审：暴露事实冲突、遗漏影响面、连锁副作用与疑似推翻前期决策的问题，不落盘且淘汰无锚点泛泛建议；默认输出 agent 结构化格式，支持 --human 等切换 human 可读版。",
       "icon": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@main/assets/grounded-plan-review.png"
     }
   ]

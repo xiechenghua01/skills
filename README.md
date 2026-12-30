@@ -73,7 +73,7 @@ python3 scripts/build-skill-market-index.py --latest # 每个技能只保留最�
 
 [**dsh-web-browser**](./dsh-web-browser/SKILL.md) — 让 ego lite 连上本机 DSH Web GUI：自动探测运行端口、离线签出认证 cookie，一条命令打开页面并取得 snapshot；不需要 token，重启后不必重新推理认证方式。
 
-[**grounded-plan-review**](./grounded-plan-review/SKILL.md) — 纯静态只读、代码实证驱动的技术方案、实施 Plan 与 RFC 评审：按「代码本体与既有测试 > Git 历史 > 可选 PR 回查 > 仓库文档」优先级通读全链路与历史决策，支持单 Agent 与 Subagent 自适应编排，直接对话输出、不落盘，并淘汰无一手锚点的泛泛建议且计数。
+[**grounded-plan-review**](./grounded-plan-review/SKILL.md) — 纯静态只读、代码实证驱动的技术方案、实施 Plan 与 RFC 评审：按「代码本体与既有测试 > Git 历史 > 可选 PR 回查 > 仓库文档」优先级通读全链路与历史决策，支持单 Agent 与 Subagent 自适应编排，不落盘并淘汰无一手锚点的泛泛建议且计数；默认输出面向编排/讨论室的 `agent` 结构化格式，支持 `--human`、`-h`、`人看`、`给我看`、`人类版` 切换为易读的 `human` 格式。
 
 ## 扩展约定
 
