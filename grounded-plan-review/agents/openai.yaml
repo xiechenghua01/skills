@@ -1,0 +1,4 @@
+interface:
+  display_name: "方案实证评审"
+  short_description: "纯静态只读评审方案与 RFC，实证锚定并淘汰泛泛建议"
+  default_prompt: "请使用 $grounded-plan-review 纯静态只读评审以下方案或 RFC，所有结论锚定代码/测试/Git 一手事实并直接输出："
