@@ -88,7 +88,7 @@
     {
       "name": "grounded-mode",
       "source": "./grounded-mode",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "displayName": "Grounded Mode",
       "displayName_i18n": {
         "en": "Grounded Mode",
@@ -100,7 +100,7 @@
     {
       "name": "why",
       "source": "./why",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "displayName": "Why",
       "displayName_i18n": {
         "en": "Why",
@@ -112,7 +112,7 @@
     {
       "name": "blast-radius",
       "source": "./blast-radius",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "displayName": "Blast Radius",
       "displayName_i18n": {
         "en": "Blast Radius",
@@ -124,7 +124,7 @@
     {
       "name": "test-audit",
       "source": "./test-audit",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "displayName": "Test Audit",
       "displayName_i18n": {
         "en": "Test Audit",
@@ -136,7 +136,7 @@
     {
       "name": "interrogate",
       "source": "./interrogate",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "displayName": "Interrogate",
       "displayName_i18n": {
         "en": "Interrogate",
@@ -148,7 +148,7 @@
     {
       "name": "plan-review",
       "source": "./plan-review",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "displayName": "Plan Review",
       "displayName_i18n": {
         "en": "Plan Review",
@@ -160,7 +160,7 @@
     {
       "name": "code-review",
       "source": "./code-review",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "displayName": "Code Review",
       "displayName_i18n": {
         "en": "Code Review",

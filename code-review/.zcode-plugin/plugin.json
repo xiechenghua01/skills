@@ -1,6 +1,6 @@
 {
   "name": "code-review",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "只评不改的实证代码评审流水线（仅显式调用）：支持方案核销与独立审 Diff 双轨，编排 blast-radius、test-audit、interrogate 与 AI Slop 审计，默认 agent 格式。",
   "skills": "."
 }

@@ -1,6 +1,6 @@
 {
   "name": "plan-review",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "纯静态只读的方案与 RFC 评审流水线（仅显式调用）：编排 why 与 blast-radius，默认 agent 格式，支持 --human 切换拍板接力版。",
   "skills": "."
 }

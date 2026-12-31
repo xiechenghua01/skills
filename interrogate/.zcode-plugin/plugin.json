@@ -1,6 +1,6 @@
 {
   "name": "interrogate",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "隔离沙盒对抗证伪与复跑验尸（仅显式调用）：优先独立 git worktree 运行 PoC（降级行内或 /tmp 脚本并强制清理），仅复跑证实项存活。",
   "skills": "."
 }

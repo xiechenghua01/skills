@@ -2,9 +2,9 @@
 name: grounded-mode
 display_name_zh: 实证工程模式
 display_name_en: Grounded Mode
-description: "会话级实证工程路由总控（仅显式调用）：启用后将自然语言工程请求按意图路由到 4 个原子侦察/核验技能（why、blast-radius、test-audit、interrogate）、2 条评审流水线（plan-review、code-review）及 2 个仓库既有执行写入技能（write-openapi-json、git-commit），并按读写类别隔离边界、强制透传证据优先纪律。"
-description_en: "Session-level empirical engineering router (explicit invocation only). Once invoked, routes natural-language requests to atomic investigation/verification skills (why, blast-radius, test-audit, interrogate), review pipelines (plan-review, code-review), and existing execution skills (write-openapi-json, git-commit) while isolating read-only vs. write boundaries and enforcing evidence-first discipline."
-version: v20261230
+description: "会话级实证工程路由总控（仅显式调用）：启用后按自然语言意图路由至 4 个原子侦察/验证技能（why、blast-radius、test-audit、interrogate）、2 条评审流水线（plan-review、code-review）及 2 个既有执行写入技能（write-openapi-json、git-commit），隔离读写边界并统一执行全中文结构化实证纪律。"
+description_en: "Session-level empirical engineering router (explicit invocation only). Routes natural-language requests to atomic investigation/verification skills (why, blast-radius, test-audit, interrogate), review pipelines (plan-review, code-review), and existing execution skills (write-openapi-json, git-commit), isolating read-only vs. write boundaries with unified Chinese structured labels and evidence-first discipline."
+version: v20261231
 disable-model-invocation: true
 ---
 
@@ -16,7 +16,7 @@ disable-model-invocation: true
 
 | 用户意图信号 | 目标 Skill | 类型与边界 |
 | :--- | :--- | :--- |
-| 评审方案 / RFC / Plan / 改造设计 | `plan-review`（`../plan-review/SKILL.md`） | 只读流水线：严格纯静态只读，严禁跑命令 |
+| 评审方案 / RFC / Plan / 改造设计 / 仅给问题与期望求评审 | `plan-review`（`../plan-review/SKILL.md`） | 只读流水线：严格纯静态只读，严禁跑命令 |
 | Review 代码 / 审 Diff / 查 PR / 核销改造结果 | `code-review`（`../code-review/SKILL.md`） | 只读流水线：只评不改，允许隔离沙盒验证 |
 | 为什么当初这么写 / 查历史决策 / 这段防御逻辑能删吗 | `why`（`../why/SKILL.md`） | 原子只读：历史决策考古 |
 | 改这里会影响谁 / 动这个字段或方法安全吗 / 评估波及面 | `blast-radius`（`../blast-radius/SKILL.md`） | 原子侦察：破壁影响面与核心安全事实证明 |
@@ -29,17 +29,18 @@ disable-model-invocation: true
 
 1. **方案定型**：`plan-review`（纯静态）→ 人类拍板（`1A 2B`）→ 更新方案；
 2. **编码与契约同步**：编码落地 → 如涉及接口/字段/状态或异常变更，路由至 `write-openapi-json` 同步契约（首次使用先核对本机默认 `x-apifox-maintainer`，未确认 UI 入口的分支先问用户）；
-3. **代码验收**：`code-review`（核销方案 + 跑实证）→ 编码修复至 `APPROVE`；
+3. **代码验收**：`code-review`（核销方案 + 跑实证）→ 编码修复至「通过可合并」；
 4. **规范提交**：验收通过后路由至 `git-commit`（未获明确授权不自动 push，不改写已推送提交）。
 
 ## 会话全局铁律
 
-1. **按类型严格隔离读写边界**：
+1. **全中文结构化输出**：所有章节标题、字段键名、状态与分类枚举统一使用中文（仅保留真实代码符号、接口路径、表名、配置键与命令原名）。
+2. **按类型严格隔离读写边界**：
    - **评审与侦察类**（`plan-review`、`code-review`、`why`、`blast-radius`、`test-audit`、`interrogate`）：严禁修改仓库已有文件，严禁将报告落盘成文件，直接在对话输出。
    - **执行写入类**（`write-openapi-json`、`git-commit`）：遵循各自 `SKILL.md` 的门禁、写入与确认规范（如 `write-openapi-json` 需核对默认责任人且禁把业务契约存入公开技能仓；`git-commit` 区分「执行」与「只写信息」且禁提交密钥/构建产物）；但同样必须基于一手代码与真实 Diff，严禁臆想未存在的接口、字段或变更。
-2. **输出模式透传**：评审类请求检测到 `--human`、`-h`、`人看`、`给我看`、`人类版` 时切入 `human` 模式；默认 `agent` 模式。
-3. **优先异构互审**：当宿主支持多模型 Subagent 时，独立审查与拆台任务优先派给**非当前编码厂商的模型**；不支持则无缝降级为单模型独立上下文。
-4. **三条诚实底线**：
-   - `INCONCLUSIVE`（无定论）不是通过，严禁隐藏负面或未验证结果；
-   - `No findings`（零发现）与“搜不到结果”都是合法结论，严禁为凑数硬编建议；
+3. **输出模式透传**：评审类请求检测到 `--human`、`-h`、`人看`、`给我看`、`人类版` 时切入「人类阅读模式」；未命中则默认「Agent 协作模式」。
+4. **优先异构互审**：当宿主支持多模型 Subagent 时，独立审查与拆台任务优先派给**非当前编码厂商的模型**；不支持则无缝降级为单模型独立上下文。
+5. **三条诚实底线**：
+   - 「无定论」不是通过，严禁隐藏负面或未验证结果；
+   - 「无发现」与“搜不到结果”都是合法结论，严禁为凑数硬编建议；
    - 当某项检查通过得“太轻松”时，先怀疑验证手段本身，再相信系统没问题。

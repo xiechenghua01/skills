@@ -53,15 +53,15 @@ python3 scripts/build-skill-market-index.py --latest # 每个技能只保留最�
 
 [**why**](./why/SKILL.md) — 原子技能 · 历史决策考古（纯静态只读）：按「代码与测试 > Git 历史 > 可选 PR > 仓库文档」追溯约束与防御分支由来，强制标注 `[实证]`、`[推断]` 或 `[缺失]`。
 
-[**blast-radius**](./blast-radius/SKILL.md) — 原子技能 · 破壁影响面：跳出直接 Diff 与一层 grep，追踪隐性契约/索引、异步消费者与多跳调用，收敛安全依赖的 1～2 个核心事实并单列已排除风险；支持 `STATIC_ONLY` 与 `EMPIRICAL` 双模式。
+[**blast-radius**](./blast-radius/SKILL.md) — 原子技能 · 破壁影响面：跳出直接 Diff 与一层 grep，追踪隐性契约/索引、异步消费者与多跳调用，收敛安全依赖的 1～2 个核心事实并单列已排除风险；支持纯静态只读与允许实证运行双模式，全中文固定标签输出。
 
 [**test-audit**](./test-audit/SKILL.md) — 原子技能 · 测试真实性审计（只评不改）：以「破坏真实行为」与「重构内部实现」两次假设编辑拦截假测试、删弱断言与内部细节耦合。
 
 [**interrogate**](./interrogate/SKILL.md) — 原子技能 · 隔离证伪拆台：优先在独立 `git worktree`（降级行内命令或 `/tmp` 脚本并强制清理）运行 PoC 与复跑验尸，仅复跑证实项存活且不污染主工作区。
 
-[**plan-review**](./plan-review/SKILL.md) — 流水线 · 纯静态方案评审：编排 `why` 与 `blast-radius`（`STATIC_ONLY`）并支持内联兜底，不落盘、淘汰无锚点泛泛建议；默认输出 `agent` 结构化格式，命中 `--human`、`-h`、`人看`、`给我看`、`人类版` 切换为支持 `1A 2B` 拍板并附下游 Agent 接力锚点的 `human` 格式。
+[**plan-review**](./plan-review/SKILL.md) — 流水线 · 纯静态方案评审：编排 `why` 与 `blast-radius`（纯静态只读模式）并支持无正式方案时自动还原现状与草案，不落盘、淘汰无锚点泛泛建议；默认输出全中文结构化「Agent 协作版」，命中 `--human`、`-h`、`人看`、`给我看`、`人类版` 切换为支持 `1A 2B` 拍板并附下游 Agent 接力锚点的「人类阅读版」。
 
-[**code-review**](./code-review/SKILL.md) — 流水线 · 实证代码评审（只评不改）：支持方案核销（`PLAN_BACKED`）与独立审 Diff（`STANDALONE_DIFF`）双轨，编排 `blast-radius`、`test-audit`、`interrogate` 与 AI Slop 审计；默认输出面向修复循环的 `agent` 格式，支持 `--human` 等切换 `human` 格式。
+[**code-review**](./code-review/SKILL.md) — 流水线 · 实证代码评审（只评不改）：支持「按方案核销」与「独立 Diff 审查」双轨，编排 `blast-radius`、`test-audit`、`interrogate` 与 AI 垃圾代码审计；默认输出面向修复循环的全中文「Agent 协作版」，支持 `--human` 等切换「人类阅读版」。
 
 ## 模型调用
 

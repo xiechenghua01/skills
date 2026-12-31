@@ -2,70 +2,86 @@
 name: plan-review
 display_name_zh: 方案实证评审
 display_name_en: Plan Review
-description: "纯静态只读、代码实证驱动的方案与 RFC 评审流水线（仅显式调用）：编排 why 与 blast-radius（STATIC_ONLY）并支持内联兜底，不落盘、淘汰无锚点泛泛建议；默认输出 agent 结构化格式，命中「--human」「-h」「人看」「给我看」「人类版」时切换为支持 1A 2B 拍板并附下游 Agent 接力锚点的 human 格式。"
-description_en: "Strictly static, read-only, evidence-driven plan and RFC review pipeline (explicit invocation only). Orchestrates why and blast-radius in static mode with inline fallback, never writes files, and drops unsupported generic advice with a count. Defaults to agent output; switches to human decision-ready 1A 2B cards with downstream Agent anchors via --human, -h, 人看, 给我看, or 人类版."
-version: v20261230
+description: "严格纯静态、代码实证驱动的方案评审流水线（仅显式调用）：编排 why 与 blast-radius（纯静态模式），并支持无正式方案时自动还原现状与草案。默认输出全中文结构化「Agent 协作版」；加 --human、-h、人看、给我看、人类版 切入「人类决策卡片版」。"
+description_en: "Strictly static, read-only, evidence-driven plan and RFC review pipeline (explicit invocation only). Orchestrates why and blast-radius in static mode and drafts baseline options when no formal plan exists. Defaults to Chinese structured Agent-collaboration output; switches to human decision-card output via --human, -h, 人看, 给我看, or 人类版."
+version: v20261231
 disable-model-invocation: true
 ---
 
-# Plan Review（纯静态方案评审流水线）
+# 方案评审流水线（plan-review）
 
 冷酷、务实、只认一手代码与历史事实的方案评审总控。在写下第一行代码前暴露事实冲突、隐性历史决策误伤、波及面遗漏与技术权衡。
 
-## 硬门禁（Hard Guardrails）
+## 硬门禁
 
 1. **严格纯静态只读**：仅允许读文件、代码检索、只读 `git` 与可选只读 `gh`/`glab`。**严禁**修改任何文件、**严禁**报告落盘、**严禁**执行测试/构建/脚本。
 2. **真相优先级**：`代码本体与既有测试（只读） > Git 历史 > 可选 PR（不可用静默跳过） > 仓库文档（默认怀疑滞后，与代码冲突绝对以代码为准）`。
-3. **禁止先入为主与凑数**：读完完整控制流前不得做整体评价；无一手锚点的泛泛建议（监控/日志/通用扩展性）一律淘汰并计数；`No findings` 是合法结论；静态不可证的假设一律标为 `BLIND_SPOT` / `INCONCLUSIVE`（绝不视作可行）。
-4. **内核与渲染解耦**：`agent` 与 `human` 两种输出模式的取证深度与淘汰标准完全一致。
+3. **全中文结构化标签**：无论何种输出模式，所有章节标题、字段键名、判定状态、问题分类一律使用固定中文标签，严禁夹杂 `VERDICT`、`FINDINGS`、`contract_surface`、`DECISION_REQUIRED` 等英文标签（仅保留真实代码符号、接口路径、表名、配置键）。
+4. **禁止先入为主与凑数**：读完完整控制流前不得做整体评价；无一手锚点的泛泛建议（监控/日志/通用扩展性）一律淘汰并计数；「无发现」是合法结论；静态不可证的假设一律标为「静态盲区（无定论）」，绝不视作可行。
+5. **内核与渲染解耦**：两种输出模式的取证深度与淘汰标准完全一致，且**严禁混用两种模式的排版结构**。
 
 ## 编排与原子 Skill 软依赖
 
-1. **模式与分层**：检测 `--human`/`-h`/`人看`/`给我看`/`人类版` 切换 `human` 模式（默认 `agent`）。自动判定方案层级：`实施 Plan 级` / `架构 RFC 级` / `混合级`，并将方案拆解为可验证主张清单。
+1. **模式判定与输入识别**：
+   - 检测 `--human`/`-h`/`人看`/`给我看`/`人类版` 切换「人类阅读模式」；未命中则走默认「Agent 协作模式」。
+   - 自动判定方案层级：`实施 Plan 级` / `架构 RFC 级` / `混合级` / `无方案草案`。
+   - **无正式方案兜底**：若用户未提供方案正文（仅提供问题与期望），先基于真实代码还原隐含改动面、识别所有 `[待拍板]` 项与风险，并在对应模式报告末尾附加一节「## 推荐口径方案草案（待拍板定稿）」。
 2. **原子加载（软依赖 + 内联兜底）**：
-   - 优先加载并执行 `../why/SKILL.md`（对拟改动热点做历史考古，严格打 `[实证|推断|缺失]`）与 `../blast-radius/SKILL.md`（强制 `STATIC_ONLY` 模式，找 grep 漏网之鱼、收敛安全依赖的核心事实、单列已排除风险）。
+   - 优先加载并执行 `../why/SKILL.md`（对拟改动热点做历史考古，严格打 `[实证|推断|缺失]`）与 `../blast-radius/SKILL.md`（强制「纯静态只读模式」，找 grep 漏网之鱼、收敛安全依赖的核心事实、单列已排除风险）。
    - 若对应原子文件不存在或宿主不支持嵌套，按上述核心判据直接内联执行。
 3. **混合并行**：涉及 3 个及以上核心模块且宿主支持 Subagent 时，并行派发只读侦察组与历史考古组，由独立视角（优先异构模型）执行对抗审讯与去重；否则单 Agent 严格按序执行。
-4. **五类枚举归类**：`BLOCKER`（硬阻断/事实冲突）、`DECISION_REQUIRED`（推翻前期决策、方案新增未确认口径、权限放宽、或重大技术权衡如缺索引）、`SIDE_EFFECT`（确定性连锁影响与编码漏洞）、`SPEC_DRIFT`（表象不精准/滞后契约与文档）、`BLIND_SPOT`（静态不可证盲区）。
+4. **五类固定中文枚举**：
+   - `[阻断]`：硬阻断或与真实代码直接矛盾的事实冲突；
+   - `[待拍板]`：推翻前期决策、方案新增未确认口径、权限放宽，或存在明显利弊权衡的重大技术取舍（如缺索引）；
+   - `[连锁影响]`：确定性的遗漏影响面、级联副作用与编码逻辑漏洞；
+   - `[口径偏差]`：表象描述不精准、方案代码片段笔误，或滞后契约/文档；
+   - `[静态盲区]`：纯静态只读无法证实的外部/运行态假设（属无定论）。
 
 ---
 
 ## 输出渲染（严禁落盘，直接对话输出）
 
-### 模式 A：`agent` 模式（默认 — 面向编排与 Bots 讨论室）
+### 模式 A：Agent 协作模式（默认 — 面向编排、Bots 讨论室与下游执行 Agent）
+
+目标：**固定中文枚举、零歧义、可直接接力修订方案或定位改代码，同时人类旁观也能直读**。严格按以下结构输出（勿混入模式 B 的排版）：
 
 ```markdown
-## VERDICT
-- **status**: `BLOCK` | `DECISION_REQUIRED` | `PASS_WITH_CAVEATS` | `NO_FINDINGS`
-- **plan_tier**: `IMPLEMENTATION_PLAN` | `ARCH_RFC` | `HYBRID`
-- **execution_mode**: `SINGLE_AGENT` | `SUBAGENT_PARALLEL`
-- **core_risk**: <1～2 句核心风险；无则写无阻断风险>
+## 评审裁决
+- **判定**：`阻断` | `需拍板` | `附提醒通过` | `无发现`
+- **方案层级**：`实施 Plan 级` | `架构 RFC 级` | `混合级` | `无方案草案`
+- **执行模式**：`单 Agent` | `Subagent 并行`
+- **核心风险**：<1～2 句直击核心风险；无则写无阻断风险>
 
-## FINDINGS
-> 按枚举归类，无则省略；每条分配 ID（F1, F2...）。
-- **F1** `[BLOCKER|DECISION_REQUIRED|SIDE_EFFECT|SPEC_DRIFT]` `[实证|推断|缺失]` **<结论>**
-  - **contract_surface**: <接口路径 / 请求响应字段 / 状态枚举 / 表名；无写 N/A>
-  - **claim**: <原方案假设或遗漏>
-  - **anchor**: `path/file:line-line (Class::method)` / `commit <hash>` / `PR #<id>`
-  - **evidence**: <代码/历史事实>
-  - **impact**: <直接后果>
-  - **action**: <确定性修正点，或需人工拍板的自包含选项>
+## 发现清单
+> 按 `[阻断]` → `[待拍板]` → `[连锁影响]` → `[口径偏差]` 归类，无发现的类别可省略；每条分配唯一编号（F1, F2...）。
+- **F1** `[阻断|待拍板|连锁影响|口径偏差]` `[实证|推断|缺失]` **<一句话结论>**
+  - **涉及接口/字段**：<精确写出接口路径 / 请求响应字段 / 状态枚举 / 表名；无则写 无>
+  - **方案假设**：<原方案的说法或遗漏点>
+  - **代码锚点**：`path/file:line-line (Class::method)` / `commit <hash>` / `PR #<id>`
+  - **代码实证**：<代码/历史实际逻辑>
+  - **直接后果**：<按方案实施的直接后果>
+  - **处理建议**：<确定性修正点；若为 `[待拍板]`，直接列出 `A（推荐）/ B / C` 自包含选项>
 
-## BLIND_SPOTS (INCONCLUSIVE)
-- **B1** `[未核验]` **<盲区>** — boundary: <卡点> | risk_if_true: <后果> | verify_step: <核实动作>
+## 静态盲区（无定论）
+- **B1** `[未核验]` **<盲区标题>**
+  - **静态卡点**：<为何纯静态只读无法确认>
+  - **失真风险**：<若假设不成立的后果>
+  - **核实方式**：<建议人工或上游如何核实>
 
-## CHECKED_AND_CLEARED
-- <已查证安全、排除的高风险点及简短实证>
+## 已核验排除的风险
+- <已查证安全、排除的高风险点及简短实证依据>
 
-## SYNC_TARGETS
+## 待同步文件清单
 - `path/to/test_or_doc:line` — <获批后必须同步改动的断言/契约/滞后文档>
 
-## COVERAGE_AND_FILTER
-- **read_coverage**: <精读的核心代码（含符号）、测试、Git/PR 范围>
-- **dropped_slop**: 共淘汰 N 条无一手代码实证建议（<简述归类>）
+## 核验覆盖与噪音淘汰
+- **本次精读范围**：<精读的核心代码（含符号）、测试、Git/PR 范围>
+- **已淘汰建议**：共淘汰 N 条无一手代码实证的建议（<简述归类>）
 ```
 
-### 模式 B：`human` 模式（命中 `--human` / `-h` / `人看` / `给我看` / `人类版`）
+---
+
+### 模式 B：人类阅读模式（命中 `--human` / `-h` / `人看` / `给我看` / `人类版`）
 
 **硬性排版规则**：
 1. **契约级进正文，源码级沉第四节**：正文必须写出真实接口路径、请求/响应字段、状态枚举、表名；文件路径、行号、私有方法/局部变量统一沉入第四节，正文仅用 `[E1]` 引用。
@@ -87,8 +103,8 @@ disable-model-invocation: true
   - **A（推荐）**：<自包含完整口径，写清接口/字段/行为边界>
   - **B**：<自包含备选口径>
 
-### 二、动工前人工核查的盲区（必看，静态不可证）
-> 仅列纯静态只读无法验证的项（`INCONCLUSIVE`，不视作通过）；无则写「未发现」。
+### 二、动工前人工核查的盲区（必看，静态无定论）
+> 仅列纯静态只读无法验证的项（属无定论，不视作通过）；无则写「未发现」。
 - **<核查对象，如前端仓 / 生产与测试库 / 外部调用方>**：<一句话说明查什么、命中后有何风险。>
 
 ### 三、交给执行 Agent 吸收的修正清单（可跳过，无需拍板）
@@ -106,7 +122,7 @@ disable-model-invocation: true
 ### 四、证据索引（按需抽查 & 供下游 Agent 精确定位）
 | 编号 | 类别 | 来源 | 一手锚点（文件:行号 + 符号/提交） | 核验要点 |
 |---|---|---|---|---|
-| `[E1]` | `DECISION_REQUIRED` | `[实证]` | `path/file:line-line (Class::method)`、`commit <hash>` | <一句话佐证> |
+| `[E1]` | `待拍板` | `[实证]` | `path/file:line-line (Class::method)`、`commit <hash>` | <一句话佐证> |
 
 ---
 *核验背书：精读 X 个核心业务/联动文件、Y 个测试文件、Z 份契约/文档及关联 Git/PR（单 Agent / Subagent 并行），已淘汰 N 条无一手实证建议。回复选项组合（如 `1A 2B`）即可连同第三节交由下游 Agent 修订方案或实施。*
