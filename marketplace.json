@@ -124,25 +124,25 @@
     {
       "name": "test-audit",
       "source": "./test-audit",
-      "version": "0.1.1",
+      "version": "0.1.2",
       "displayName": "Test Audit",
       "displayName_i18n": {
         "en": "Test Audit",
         "zh-CN": "测试真实性审计"
       },
-      "description": "测试真实性审计（仅显式调用，只评不改）：以「破坏真实行为」与「重构内部实现」两次假设编辑拦截假测试、删弱断言与实现耦合。",
+      "description": "测试真实性审计（仅显式调用，只评不改）：以纯静态「破坏真实行为」与「重构内部实现」两次假设编辑推演拦截假测试、删弱断言与实现耦合（严禁批量变异测试）。",
       "icon": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@main/assets/test-audit.png"
     },
     {
       "name": "interrogate",
       "source": "./interrogate",
-      "version": "0.1.1",
+      "version": "0.1.2",
       "displayName": "Interrogate",
       "displayName_i18n": {
         "en": "Interrogate",
         "zh-CN": "隔离证伪拆台"
       },
-      "description": "隔离沙盒对抗证伪与复跑验尸（仅显式调用）：优先独立 git worktree 运行 PoC（降级行内或 /tmp 脚本并强制清理），仅复跑证实项存活。",
+      "description": "隔离沙盒对抗证伪与复跑验尸（仅显式调用）：按需仅对 ≤3 个高危候选点做单点证伪，优先零拷贝只读探针或 /tmp 脚本（严禁复制大依赖目录），仅复跑证实项存活。",
       "icon": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@main/assets/interrogate.png"
     },
     {
@@ -160,13 +160,13 @@
     {
       "name": "code-review",
       "source": "./code-review",
-      "version": "0.1.1",
+      "version": "0.1.2",
       "displayName": "Code Review",
       "displayName_i18n": {
         "en": "Code Review",
         "zh-CN": "代码实证评审"
       },
-      "description": "只评不改的实证代码评审流水线（仅显式调用）：支持方案核销与独立审 Diff 双轨，编排 blast-radius、test-audit、interrogate 与 AI Slop 审计，默认 agent 格式。",
+      "description": "只评不改的实证代码评审流水线（仅显式调用）：内置快审(--fast)/默认均衡/深度实证(--deep)/增量复审(--delta)成本护栏，编排 blast-radius、静态 test-audit、按需单点 interrogate 与 AI Slop 审计。",
       "icon": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@main/assets/code-review.png"
     }
   ]

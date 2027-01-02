@@ -2,9 +2,9 @@
 name: code-review
 display_name_zh: 代码实证评审
 display_name_en: Code Review
-description: "严格只评不改的实证代码评审流水线（仅显式调用）：支持按确认方案逐条核销或独立审查 Diff，编排 blast-radius、test-audit、interrogate（优先 worktree 隔离）及 AI Slop 清理。默认输出全中文结构化「Agent 协作版」；加 --human、-h、人看、给我看、人类版 切入「人类决策卡片版」。"
-description_en: "Empirical, strictly review-only code review pipeline (explicit invocation only). Verifies changes against a confirmed plan or reviews a standalone diff, orchestrating blast-radius, test-audit, interrogate (worktree-first with cleanup), and AI Slop cleanup. Defaults to Chinese structured Agent-collaboration output; switches to human decision-card output via --human, -h, 人看, 给我看, or 人类版."
-version: v20261231
+description: "严格只评不改的实证代码评审流水线（仅显式调用）：支持按确认方案逐条核销或独立审查 Diff，内置快审(--fast)/默认均衡/深度实证(--deep)/增量复审(--delta)四档成本护栏，编排 blast-radius、test-audit、按需单点 interrogate 及 AI Slop 清理。默认输出全中文结构化「Agent 协作版」；加 --human、-h、人看、给我看、人类版 切入「人类决策卡片版」。"
+description_en: "Empirical, strictly review-only code review pipeline (explicit invocation only). Verifies changes against a confirmed plan or standalone diff with cost-guarded tiers (--fast, default balanced, --deep, --delta), orchestrating blast-radius, static test-audit, targeted interrogate on demand, and AI Slop cleanup. Defaults to Chinese structured Agent-collaboration output; switches to human decision-card output via --human, -h, 人看, 给我看, or 人类版."
+version: v20270102
 disable-model-invocation: true
 ---
 
@@ -25,14 +25,21 @@ disable-model-invocation: true
 
 ## 编排与原子 Skill 软依赖
 
-1. **模式判定与 Diff 锁定**：检测 `--human`/`-h`/`人看`/`给我看`/`人类版` 切换「人类阅读模式」（默认「Agent 协作模式」）。用只读 `git status` / `git diff`（或指定 commit / `base..HEAD`）锁定变更范围。
+1. **输出模式、审校档位与 Diff 锁定**：
+   - **输出模式**：检测 `--human`/`-h`/`人看`/`给我看`/`人类版` 切换「人类阅读模式」（默认「Agent 协作模式」）。
+   - **审校档位（显式成本护栏）**：
+     - **默认（均衡档）**：**单 Agent 顺序执行（禁止自动裂变 Subagent）**；执行「方案核销 + `blast-radius` 静态破壁 + `test-audit` 静态推演 + AI 垃圾代码审计」，可运行**最多 1 次已有定向测试**核验非空壳绿灯；**仅当静态审查锁定 1～3 个高危疑似 `[必须修复]` 且静态无法定案时，才对这 1～3 个点定向调用轻量 `interrogate` 单点证伪**，严禁对全量 Diff 做地毯式实跑或批量变异测试。
+     - **`--fast`（快审档）**：纯静态零执行（不跑测试、跳过 `interrogate`、不裂变 Subagent），适合常规小改与快筛；依赖运行态的疑点直接标入 `[实证盲区]`。
+     - **`--deep`（深度实证档）**：仅当调用方显式指定 `--deep` 时启用；允许在改动触及 ≥3 个核心模块或 ≥8 个文件且宿主支持 Subagent 时并行派发子任务，并允许针对关键路径执行 `interrogate` 深度证伪（仍严格遵守 `interrogate` 禁拷大依赖目录与点位上限护栏）。
+     - **`--delta`（返工增量复审档）**：用于修复返工后的第 2 轮及以上复审；**仅审查新一轮修复提交的增量 Diff 与上一轮遗留的 `[必须修复]` / `[待拍板]` 清单**，核销是否闭环及是否引入直接回归，严禁全量重跑首轮审查与 Subagent 裂变。
+   - **Diff 锁定**：用只读 `git status` / `git diff`（或指定 commit / `base..HEAD`）锁定变更范围。
 2. **四维审查编排（软依赖 + 内联兜底）**：
    - **方案核销（按方案核销轨必做）**：逐条比对确认方案、拍板口径与待同步文件清单，标定 `已落实` / `部分偏离` / `漏做` / `偏离旧口径`。
-   - **破壁影响面**：优先加载 `../blast-radius/SKILL.md`（允许实证运行模式；若删改历史防御分支则联动 `../why/SKILL.md`）。兜底：查 grep 漏网契约/索引/多跳调用方，找安全依赖的 1～2 个核心事实并列出已排除风险。
-   - **测试真实性**：优先加载 `../test-audit/SKILL.md`。兜底：执行「破坏行为看挂不挂 + 重构内部看脆不脆」两次假设编辑，抓删弱断言与空壳 Mock。
-   - **隔离证伪与复跑**：优先加载 `../interrogate/SKILL.md`。兜底：优先独立 `git worktree`（受限降级行内/`/tmp`）跑定向测试与边界复现脚本，对候选 Bug 二次复跑验尸并彻底清理工作区。
+   - **破壁影响面**：优先加载 `../blast-radius/SKILL.md`（**默认与 `--fast` / `--delta` 走纯静态只读模式；仅 `--deep` 或单点疑点核验时开启实证运行模式**；若删改历史防御分支则联动 `../why/SKILL.md`）。兜底：查 grep 漏网契约/索引/多跳调用方，找安全依赖的 1～2 个核心事实并列出已排除风险。
+   - **测试真实性**：优先加载 `../test-audit/SKILL.md`（**「破坏行为 + 重构内部」两次假设编辑严格为纯静态逻辑推演，严禁编写批量变异测试脚本逐条改坏源码重跑测试**）。兜底：静态核查删弱断言、空壳 Mock 与实现耦合，非 `--fast` 时最多运行 1 次已有定向测试核验。
+   - **隔离证伪与复跑**：优先加载 `../interrogate/SKILL.md`（**按需单点触发**：`--fast` 跳过；默认仅针对静态审查已锁定但无法定案的 1～3 个高危候选点触发，优先零拷贝只读探针，**严禁复制 `vendor/`、`node_modules/` 等大依赖目录**）。兜底：用 `/tmp` 轻量脚本复跑证实关键疑点并彻底清理。
    - **AI 垃圾代码审计**：清剿静默吞异常的宽泛 `try/catch`、擅自修改无关文件、残留死代码/无用 import 与多余防御。
-3. **混合并行**：改动触及 3 个及以上核心模块或 8 个及以上文件且宿主支持 Subagent 时，并行派发上述子任务（优先异构模型），主控负责**复跑验尸、去重与四枚举裁决**；否则单 Agent 顺序执行。
+3. **并发与成本止损**：默认均衡、`--fast`、`--delta` 一律单 Agent 顺序执行，严禁擅自裂变 Subagent 造成上下文成倍重复消耗；仅在显式 `--deep` 且改动触及 3 个及以上核心模块或 8 个及以上文件、宿主支持 Subagent 时，才允许并行派发子任务，由主控负责去重与四枚举裁决。
 4. **四类固定中文枚举**：
    - `[必须修复]`：阻断合并——实证 Bug、方案漏做/偏离、调用方断链、测试作弊、对外契约写错；
    - `[待拍板]`：编码新冒出的方案外取舍，或新触达的阻塞型历史 Bug；
@@ -51,6 +58,7 @@ disable-model-invocation: true
 ## 评审裁决
 - **判定**：`通过可合并` | `打回修改` | `需拍板` | `无定论`
 - **审查轨道**：`按方案核销` | `独立 Diff 审查`
+- **审校档位**：`默认均衡` | `快审(--fast)` | `深度实证(--deep)` | `增量复审(--delta)`
 - **执行模式**：`单 Agent` | `Subagent 并行`
 - **变更范围**：<变更文件数与审查基准>
 - **核心摘要**：<1～2 句核心裁决与最关键阻断点>

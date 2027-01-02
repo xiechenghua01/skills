@@ -2,9 +2,9 @@
 name: test-audit
 display_name_zh: 测试真实性审计
 display_name_en: Test Audit
-description: "测试真实性审计 Skill（仅显式调用，只评不改）：通过「破坏行为看挂不挂」与「重构内部看脆不脆」两次假设编辑，拦截测试作弊、空壳绿灯与脆弱耦合；全部使用中文标签输出且报告不落盘。"
-description_en: "Audits tests for reward hacking, fake assertions, weakened assertions, and implementation coupling via two hypothetical edits: break behavior vs. refactor internals (explicit invocation only, review-only). Outputs Chinese structured labels without editing files."
-version: v20261231
+description: "测试真实性审计 Skill（仅显式调用，只评不改）：通过纯静态「破坏行为看挂不挂」与「重构内部看脆不脆」两次假设编辑推演，拦截测试作弊、空壳绿灯与脆弱耦合（严禁批量变异测试）；全部使用中文标签输出且报告不落盘。"
+description_en: "Audits tests for reward hacking, fake assertions, weakened assertions, and implementation coupling via two static hypothetical edits (break behavior vs. refactor internals, no batch mutation testing; explicit invocation only, review-only). Outputs Chinese structured labels without editing files."
+version: v20270102
 disable-model-invocation: true
 ---
 
@@ -12,7 +12,9 @@ disable-model-invocation: true
 
 只评不改（严禁修改仓库文件，报告不落盘，全部使用中文标签输出）。专门拦截 AI 写测试时常见的「测试作弊」「空壳绿灯」与「脆弱耦合」。
 
-## 核心判据：两次假设编辑
+## 核心判据：两次假设编辑（纯静态推演）
+
+> **成本护栏**：以下两次假设编辑均为**纯静态逻辑推演**（通过阅读被测代码与断言因果关系完成判断），**严禁编写批量变异测试脚本、严禁逐条改坏源码或内存注入去循环重跑测试**。
 
 对本次新增、修改或依赖的每个关键测试，逐一执行以下推演：
 
@@ -31,7 +33,7 @@ disable-model-invocation: true
 
 ## 运行核验
 
-环境允许时运行相关定向测试。**如果测试通过得“太轻松”（例如未触发预期分支或耗时异常短），先怀疑测试本身是否走空，再相信代码无误。** 无运行环境则降级纯静态并在结论注明「无定论」。
+环境允许且非纯静态/`--fast` 档时，**最多运行 1 次已有定向测试**（优先复用已有可信测试输出，不重复搭建沙盒）。**如果测试通过得“太轻松”（例如未触发预期分支或耗时异常短），先怀疑测试本身是否走空，再相信代码无误**；仅当静态无法断定是否空壳绿灯时，最多挑 1～2 个可疑用例交由 `interrogate` 做单点轻量探针，绝不铺开全量变异实验。无运行环境或 `--fast` 档则纯静态完成并在结论注明「无定论 / 未实跑」。
 
 ## 输出格式（全中文固定标题）
 
