@@ -2170,13 +2170,37 @@
         "zh": "测试真实性审计"
       },
       "description": {
-        "en": "Audits tests for reward hacking, fake assertions, weakened assertions, and implementation coupling via two hypothetical edits: break behavior vs. refactor internals (explicit invocation only, review-only). Outputs Chinese structured labels without editing files.",
-        "zh": "测试真实性审计 Skill（仅显式调用，只评不改）：通过「破坏行为看挂不挂」与「重构内部看脆不脆」两次假设编辑，拦截测试作弊、空壳绿灯与脆弱耦合；全部使用中文标签输出且报告不落盘。"
+        "en": "Audits tests for reward hacking, fake assertions, weakened assertions, and implementation coupling via two static hypothetical edits (break behavior vs. refactor internals, no batch mutation testing; explicit invocation only, review-only). Outputs Chinese structured labels without editing files.",
+        "zh": "测试真实性审计 Skill（仅显式调用，只评不改）：通过纯静态「破坏行为看挂不挂」与「重构内部看脆不脆」两次假设编辑推演，拦截测试作弊、空壳绿灯与脆弱耦合（严禁批量变异测试）；全部使用中文标签输出且报告不落盘。"
       },
       "author": "xiechenghua01",
       "homepage": "https://github.com/xiechenghua01/skills/tree/main/test-audit",
       "repository": "https://github.com/xiechenghua01/skills",
       "versions": [
+        {
+          "version": "0.1.2",
+          "publishTimestamp": 1798902659,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/xiechenghua01/skills",
+            "commit": "cc01718bfa90c4212e8c1cd7b0075c24d56b1c97",
+            "path": "test-audit"
+          },
+          "files": [
+            {
+              "path": "SKILL.md",
+              "url": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@cc01718bfa90c4212e8c1cd7b0075c24d56b1c97/test-audit/SKILL.md",
+              "sha256": "f087c6041f4489d25a9afcf0d2f3d09a02faf0ee174001e79cd96fb4a65eb7cc",
+              "size": 3602
+            },
+            {
+              "path": "agents/openai.yaml",
+              "url": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@cc01718bfa90c4212e8c1cd7b0075c24d56b1c97/test-audit/agents/openai.yaml",
+              "sha256": "c5204f2ea7368b90e42e47275556afdbe5025dd0d40a3b3473dbffa55f40899d",
+              "size": 288
+            }
+          ]
+        },
         {
           "version": "0.1.1",
           "publishTimestamp": 1798686775,
@@ -2226,7 +2250,7 @@
           ]
         }
       ],
-      "icon": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@acdcf8b6ac66877e73553a4f53b762e25a0706fe/assets/test-audit.png"
+      "icon": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@cc01718bfa90c4212e8c1cd7b0075c24d56b1c97/assets/test-audit.png"
     },
     {
       "name": "interrogate",
@@ -2235,13 +2259,37 @@
         "zh": "隔离证伪拆台"
       },
       "description": {
-        "en": "Adversarial falsification of code changes in an isolated git worktree, falling back to inline commands or /tmp scripts with mandatory cleanup (explicit invocation only). Findings survive only when reproduced across reruns; marks inconclusive boundaries clearly in Chinese structured labels without polluting the main worktree.",
-        "zh": "隔离证伪拆台 Skill（仅显式调用）：优先在独立 git worktree（受限降级行内命令或 /tmp 临时脚本并强制清理）中复现击穿实现的边界 Bug，要求二次复跑验尸，无实证一律淘汰且全部使用中文标签输出。"
+        "en": "Targeted adversarial falsification of up to 3 high-risk suspect findings via zero-copy read-only probes or /tmp scripts (never copying heavy dependency directories like vendor/node_modules; isolated worktree only for lightweight repos; explicit invocation only). Findings survive only when reproduced across reruns without polluting the main worktree.",
+        "zh": "隔离证伪拆台 Skill（仅显式调用）：按需仅对静态审查已锁定的 ≤3 个高危候选点做单点证伪，优先零拷贝只读探针或 /tmp 脚本（严禁复制 vendor/node_modules 等大依赖目录，无重依赖时才建隔离 worktree），仅复跑证实项存活且全部使用中文标签输出。"
       },
       "author": "xiechenghua01",
       "homepage": "https://github.com/xiechenghua01/skills/tree/main/interrogate",
       "repository": "https://github.com/xiechenghua01/skills",
       "versions": [
+        {
+          "version": "0.1.2",
+          "publishTimestamp": 1798902659,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/xiechenghua01/skills",
+            "commit": "cc01718bfa90c4212e8c1cd7b0075c24d56b1c97",
+            "path": "interrogate"
+          },
+          "files": [
+            {
+              "path": "SKILL.md",
+              "url": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@cc01718bfa90c4212e8c1cd7b0075c24d56b1c97/interrogate/SKILL.md",
+              "sha256": "5f3dbac86734bdb5377bb1bba91166359bcf5b9ffce40e11c4646cc1828dcbb1",
+              "size": 3525
+            },
+            {
+              "path": "agents/openai.yaml",
+              "url": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@cc01718bfa90c4212e8c1cd7b0075c24d56b1c97/interrogate/agents/openai.yaml",
+              "sha256": "58acee23f7deb85a9faf1611587d5ce2545564a04c3a6f4b753a22456a805c3e",
+              "size": 286
+            }
+          ]
+        },
         {
           "version": "0.1.1",
           "publishTimestamp": 1798686775,
@@ -2291,7 +2339,7 @@
           ]
         }
       ],
-      "icon": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@acdcf8b6ac66877e73553a4f53b762e25a0706fe/assets/interrogate.png"
+      "icon": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@cc01718bfa90c4212e8c1cd7b0075c24d56b1c97/assets/interrogate.png"
     },
     {
       "name": "plan-review",
@@ -2365,13 +2413,37 @@
         "zh": "代码实证评审"
       },
       "description": {
-        "en": "Empirical, strictly review-only code review pipeline (explicit invocation only). Verifies changes against a confirmed plan or reviews a standalone diff, orchestrating blast-radius, test-audit, interrogate (worktree-first with cleanup), and AI Slop cleanup. Defaults to Chinese structured Agent-collaboration output; switches to human decision-card output via --human, -h, 人看, 给我看, or 人类版.",
-        "zh": "严格只评不改的实证代码评审流水线（仅显式调用）：支持按确认方案逐条核销或独立审查 Diff，编排 blast-radius、test-audit、interrogate（优先 worktree 隔离）及 AI Slop 清理。默认输出全中文结构化「Agent 协作版」；加 --human、-h、人看、给我看、人类版 切入「人类决策卡片版」。"
+        "en": "Empirical, strictly review-only code review pipeline (explicit invocation only). Verifies changes against a confirmed plan or standalone diff with cost-guarded tiers (--fast, default balanced, --deep, --delta), orchestrating blast-radius, static test-audit, targeted interrogate on demand, and AI Slop cleanup. Defaults to Chinese structured Agent-collaboration output; switches to human decision-card output via --human, -h, 人看, 给我看, or 人类版.",
+        "zh": "严格只评不改的实证代码评审流水线（仅显式调用）：支持按确认方案逐条核销或独立审查 Diff，内置快审(--fast)/默认均衡/深度实证(--deep)/增量复审(--delta)四档成本护栏，编排 blast-radius、test-audit、按需单点 interrogate 及 AI Slop 清理。默认输出全中文结构化「Agent 协作版」；加 --human、-h、人看、给我看、人类版 切入「人类决策卡片版」。"
       },
       "author": "xiechenghua01",
       "homepage": "https://github.com/xiechenghua01/skills/tree/main/code-review",
       "repository": "https://github.com/xiechenghua01/skills",
       "versions": [
+        {
+          "version": "0.1.2",
+          "publishTimestamp": 1798902659,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/xiechenghua01/skills",
+            "commit": "cc01718bfa90c4212e8c1cd7b0075c24d56b1c97",
+            "path": "code-review"
+          },
+          "files": [
+            {
+              "path": "SKILL.md",
+              "url": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@cc01718bfa90c4212e8c1cd7b0075c24d56b1c97/code-review/SKILL.md",
+              "sha256": "600e05cd9ed762a2f2afa7c01b0fdaa92bcb26b5343010913f9cc6e4e9b37877",
+              "size": 13166
+            },
+            {
+              "path": "agents/openai.yaml",
+              "url": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@cc01718bfa90c4212e8c1cd7b0075c24d56b1c97/code-review/agents/openai.yaml",
+              "sha256": "391612c3a2c8fac55284afa478c72b65ad3e349c39cbb5f7a1d43a451c1fe80c",
+              "size": 328
+            }
+          ]
+        },
         {
           "version": "0.1.1",
           "publishTimestamp": 1798686775,
@@ -2421,7 +2493,7 @@
           ]
         }
       ],
-      "icon": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@acdcf8b6ac66877e73553a4f53b762e25a0706fe/assets/code-review.png"
+      "icon": "https://cdn.jsdelivr.net/gh/xiechenghua01/skills@cc01718bfa90c4212e8c1cd7b0075c24d56b1c97/assets/code-review.png"
     }
   ]
 }
